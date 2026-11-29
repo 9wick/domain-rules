@@ -36,6 +36,7 @@
     "build": "vp pack",
     "check": "vp check",
     "test": "vp test run",
+    "check:intents": "scripts/check-intents.sh",
     "prepare": "vp config"
   },
   "dependencies": {

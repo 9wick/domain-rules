@@ -1,5 +1,10 @@
 // 利用者が undefined を渡す・項目を省くことで伝える意思の一覧。
-// 本来は brand で区別したいが、利用者の入力に brand を求めると書きにくいので、値は undefined のまま名前で意思を示す
+// 本来は brand で区別したいが、利用者の入力に brand を求めると書きにくいので、値は undefined のまま名前で意思を示す。
+// brand にしたときと同じ正しさを保つため、ライブラリは次を守る。
+// - 意思を undefined と直接比べず、ここの名前と比べる。項目がない状態を見るとき(検証の後の next など)だけ undefined と比べる
+// - 意思を受け取る入力の型は Intended で書く
+// こう書いておけば、名前を brand に差し替えてもライブラリは型検査を通って同じに動き、undefined や省略で書いた利用者のコードだけが型エラーになる。
+// 差し替えて確かめるのは scripts/check-intents.sh(pnpm check:intents)
 
 // 更新で、既存の値を変えない
 export const NO_UPDATE = undefined;
