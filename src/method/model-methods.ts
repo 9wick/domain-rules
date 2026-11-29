@@ -2,7 +2,7 @@ import * as Result from "../shared/result.ts";
 import type { StandardSchemaV1 } from "@standard-schema/spec";
 import type { DeleteState, Model, SaveState, ValueOf } from "../definition/model.ts";
 import type { Invocation } from "../port/invocation.ts";
-import { OMITTED } from "../shared/omitted.ts";
+import { CREATE_NEW } from "../shared/undefined-meanings.ts";
 import type { Args, BindCtx } from "./context.ts";
 import { seal, type Deletable, type Persistable } from "./seal.ts";
 import {
@@ -273,7 +273,7 @@ export const upsertMethod =
   (ctx) =>
   ({ input, actor }) => {
     const fields: State = input;
-    return fields["id"] === OMITTED
+    return fields["id"] === CREATE_NEW
       ? createIn(ctx, model, rules, fields, actor)
       : updateIn(ctx, model, load, rules, fields, actor);
   };

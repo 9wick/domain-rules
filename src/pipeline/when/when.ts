@@ -1,10 +1,9 @@
 import * as Result from "../../shared/result.ts";
 import type { TrackKind } from "../../definition/track.ts";
 import type { ByValue } from "../../shared/by-value.ts";
+import type { NO_CONDITION } from "../../shared/undefined-meanings.ts";
 
-// 条件を付けないことを表す。比べる値と区別するため Match には含めない
-export const NO_CONDITION = undefined;
-export type NO_CONDITION = typeof NO_CONDITION;
+// 比べる値と区別するため、条件を付けないことを表す値は Match に含めない
 export type Match = Exclude<ByValue, NO_CONDITION>;
 
 export type WhenDescription =

@@ -1,12 +1,12 @@
 import type { TrackKind } from "../../definition/track.ts";
 import type { ByValue } from "../../shared/by-value.ts";
+import { NO_CONDITION } from "../../shared/undefined-meanings.ts";
 import {
   describeWhen,
   whenOf,
   type AnyWhen,
   type CombinedKinds,
   type CombinedNeed,
-  NO_CONDITION,
   type Match,
   type When,
 } from "./when.ts";

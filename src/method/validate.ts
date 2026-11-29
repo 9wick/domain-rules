@@ -1,7 +1,7 @@
 import * as Result from "../shared/result.ts";
 import type { StandardSchemaV1 } from "@standard-schema/spec";
 import type { Entries } from "../definition/model.ts";
-import { OMITTED } from "../shared/omitted.ts";
+import { NO_UPDATE } from "../shared/undefined-meanings.ts";
 
 export type State = Readonly<Record<string, unknown>>;
 
@@ -35,19 +35,13 @@ export const unknownKeys = (input: State, allowed: (key: string) => boolean): St
     .filter((key) => !allowed(key))
     .map((key) => ({ message: `unknown field not in schema: ${key}`, path: [key] }));
 
-// 更新で、この項目は既存の値を残す
-const NO_UPDATE = undefined;
-type NO_UPDATE = typeof NO_UPDATE;
-
-const withoutOmitted = (input: State): State =>
-  Object.fromEntries(Object.entries(input).filter(([, v]) => v !== OMITTED));
-const withoutNoUpdate = (input: State): State =>
-  Object.fromEntries(Object.entries(input).filter(([, v]) => v !== NO_UPDATE));
+const definedEntries = (input: State): State =>
+  Object.fromEntries(Object.entries(input).filter(([, v]) => v !== undefined));
 
 export const validateWhole = async <Out>(
   schema: StandardSchemaV1<unknown, Out>,
   input: State,
-): Promise<Result.Result<Out, StandardSchemaV1.Issue[]>> => validate(schema, withoutOmitted(input));
+): Promise<Result.Result<Out, StandardSchemaV1.Issue[]>> => validate(schema, definedEntries(input));
 
 // 更新では入力にある項目だけを、その項目の schema で検証する
 export const validatePartial = async <Out>(
@@ -55,11 +49,10 @@ export const validatePartial = async <Out>(
   input: State,
 ): Promise<Result.Result<Partial<Out>, StandardSchemaV1.Issue[]>> => {
   const issues: StandardSchemaV1.Issue[] = [];
-  const defined = withoutNoUpdate(input);
   const out: Partial<Out> = {};
   for (const key in entries) {
-    if (!Object.hasOwn(defined, key)) continue;
-    const r = await validate(entries[key], defined[key], [key]);
+    if (!Object.hasOwn(input, key) || input[key] === NO_UPDATE) continue;
+    const r = await validate(entries[key], input[key], [key]);
     if (r.type === "Failure") issues.push(...r.error);
     else out[key] = r.value;
   }
@@ -69,6 +62,6 @@ export const validatePartial = async <Out>(
 // 更新では、差分に既存の値を重ねた値が value の schema 全体(項目をまたぐ検証を含む)を満たすかを確かめる。
 // 出力は捨てる。既存の値から引き継いだ項目は永続化の型のまま残し、変換を二度かけないため
 export const checkWhole = async (schema: StandardSchemaV1, next: State): Promise<Result.Result<void, InputFailure>> => {
-  const r = await validate(schema, withoutOmitted(next));
+  const r = await validate(schema, definedEntries(next));
   return r.type === "Failure" ? Result.fail(inputFailure(r.error)) : Result.succeed();
 };
