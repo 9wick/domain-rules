@@ -2,7 +2,7 @@ import * as Result from "../../shared/result.ts";
 import type { TrackKind } from "../../definition/track.ts";
 import type { ByValue } from "../../shared/by-value.ts";
 
-// undefined は「条件なし」を表すので比べる値に含めない
+// undefined は比べる値にしない。条件を付けないことは NO_CONDITION で表す
 export type Match = Exclude<ByValue, undefined>;
 
 export type WhenDescription =
@@ -11,8 +11,8 @@ export type WhenDescription =
   | {
       readonly kind: "changed";
       readonly field: string;
-      readonly pre?: Match | undefined;
-      readonly next?: Match | undefined;
+      readonly pre?: Match;
+      readonly next?: Match;
     }
   | { readonly kind: "given"; readonly field: string }
   | { readonly kind: "next" }

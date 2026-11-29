@@ -1,6 +1,7 @@
 import * as Result from "../shared/result.ts";
 import type { StandardSchemaV1 } from "@standard-schema/spec";
 import type { Entries } from "../definition/model.ts";
+import { NO_UPDATE } from "../shared/undefined-meanings.ts";
 
 export type State = Readonly<Record<string, unknown>>;
 
@@ -34,6 +35,12 @@ export const unknownKeys = (input: State, allowed: (key: string) => boolean): St
     .filter((key) => !allowed(key))
     .map((key) => ({ message: `unknown field not in schema: ${key}`, path: [key] }));
 
+// 入力から、値の代わりに意思を書いた項目を除く
+export const without = (input: State, intent: unknown): State =>
+  Object.fromEntries(Object.entries(input).filter(([, v]) => v !== intent));
+export const withoutKey = (input: State, key: string): State =>
+  Object.fromEntries(Object.entries(input).filter(([k]) => k !== key));
+
 const definedEntries = (input: State): State =>
   Object.fromEntries(Object.entries(input).filter(([, v]) => v !== undefined));
 
@@ -48,11 +55,10 @@ export const validatePartial = async <Out>(
   input: State,
 ): Promise<Result.Result<Partial<Out>, StandardSchemaV1.Issue[]>> => {
   const issues: StandardSchemaV1.Issue[] = [];
-  const defined = definedEntries(input);
   const out: Partial<Out> = {};
   for (const key in entries) {
-    if (!Object.hasOwn(defined, key)) continue;
-    const r = await validate(entries[key], defined[key], [key]);
+    if (!Object.hasOwn(input, key) || input[key] === NO_UPDATE) continue;
+    const r = await validate(entries[key], input[key], [key]);
     if (r.type === "Failure") issues.push(...r.error);
     else out[key] = r.value;
   }
