@@ -18,6 +18,7 @@
 - [実行時の挙動と失敗の型 (`create` / `update` / `delete` / `decide`)](#実行時の挙動と失敗の型-create--update--delete--decide)
 - [検証済みの値を取り出す (`open`)](#検証済みの値を取り出す-open)
 - [ルール構成を確認する (`plan`)](#ルール構成を確認する-plan)
+- [ライブラリの外で組み合わせて実現する](#ライブラリの外で組み合わせて実現する)
 
 ---
 
@@ -154,7 +155,7 @@ export const newArticleId = port("newArticleId").of<() => ArticleIdNew, InfraErr
 - `port` は特定のモデルやフェーズに紐づかないため、保存・削除・アクションのどのルールからも呼び出せます。
 - **オンデマンド取得**: データの取得は `check` が `port` を呼び出したタイミングでのみ行われます。ライブラリが先回りして一括取得することはありません。
 - `check` の中では `await findBlog(id)` のように呼び出し、`Result<Blog | null, InfraError>` が返ります。エラーをそのままルールの失敗にするか、別のエラー型に変換するかは `check` 側で制御します。
-- **`cached(p)` とキャッシュ方針**: `cached(p)` でラップすると、1 回のメソッド実行中に同じ引数で 2 回目以降呼ばれたとき、実処理を実行せず 1 回目の結果を再利用します。ドメインルールは最新の状態で検証する前提のため、リクエストをまたぐキャッシュは行わず、実行終了とともに破棄されます（異なる引数をまとめるバッチ化や自動並列化は行いません。[スコープ外](design.md#スコープ外) 参照）。引数は 1 つずつ値で比べるので（`undefined` と `null` は別、`NaN` どうしは同じ）、`cached` にできるのは引数が文字列・数値・BigInt・真偽値・symbol・`null`・`undefined` だけの port です。object や配列を取る port に付けると型エラーになります。
+- **`cached(p)` とキャッシュ方針**: `cached(p)` でラップすると、1 回のメソッド実行中に同じ引数で 2 回目以降呼ばれたとき、実処理を実行せず 1 回目の結果を再利用します。ドメインルールは最新の状態で検証する前提のため、リクエストをまたぐキャッシュは行わず、実行終了とともに破棄されます（異なる引数をまとめるバッチ化や自動並列化は行いません。並列に呼ぶ書き方は [port を並列に呼ぶ](#port-を並列に呼ぶ) 参照）。引数は 1 つずつ値で比べるので（`undefined` と `null` は別、`NaN` どうしは同じ）、`cached` にできるのは引数が文字列・数値・BigInt・真偽値・symbol・`null`・`undefined` だけの port です。object や配列を取る port に付けると型エラーになります。
 
 ---
 
@@ -619,11 +620,7 @@ type AppEvent = DomainEvent<typeof domain>;
 
 `domain` の各メソッドが返す `events` の型から引くので、`bind` に渡すルール定義を足せば `AppEvent` にも加わります。
 
-ライブラリが扱わないこと:
-
-- **イベントの配送**: `events` を受け取ってメールを送る・キューに積むのは、ユースケース層や基盤の責務です。ライブラリはハンドラを呼びません。
-- **保存とイベントの記録の整合**: 保存に成功したときだけイベントが配送されるようにするには、同じトランザクションで outbox に記録するなど、アプリケーション側で扱ってください。
-- **冪等キー・相関 ID・配送順の保証、まとめて送る処理**: 配送基盤の都合なので、必要なら `event` に含めるか、配送する側で扱ってください。
+イベントの配送、保存とイベントの記録の整合（outbox）、冪等キー・相関 ID・配送順の保証、まとめて送る処理は、ライブラリに仕組みがないので、アプリケーション側で書きます。ライブラリはハンドラを呼びません。書き方は [イベントを配送する](#イベントを配送する) を参照してください。
 
 ---
 
@@ -822,3 +819,237 @@ plan(articleRules);
 ```
 
 `emit` も、置いた位置に `id`・`description`・`when` を持つ要素として並びます（port を受け取らないので `ports` は常に空です）。
+
+---
+
+## ライブラリの外で組み合わせて実現する
+
+ここに挙げることは、ライブラリに専用の仕組みがありません。できないという意味ではなく、ライブラリが強制したり簡単にしたりしないので、ライブラリの部品とアプリケーションのコードを組み合わせて利用者が書く、という意味です。なぜ組み込まないかは [設計思想](design.md#ライブラリに組み込まない仕組み) を参照してください。
+
+以下のサンプルは、このガイドのブログ記事ドメインと、それを `bind` した `domain` を使います。`db` や `tx` はアプリケーションの DB クライアントです。
+
+### 永続化する
+
+メソッドは検証済みの値を返すだけで、保存はしません。リポジトリが `Persistable` / `Deletable` を受け取り、`open()` で中身を取り出して保存します。`pre` が `null` なら作成、そうでなければ更新です。
+
+```ts
+export const articleRepository = {
+  save: async (tx: Tx, p: Persistable<typeof article, "create" | "update">) => {
+    const { pre, next } = open(p);
+    if (pre === null) await tx.article.insert(next);
+    else await tx.article.update(next.id, next);
+  },
+  delete: async (tx: Tx, d: Deletable<typeof article>) => {
+    const { pre } = open(d);
+    await tx.article.delete(pre.id);
+  },
+};
+```
+
+### 並行実行でも一意性などを守る（TOCTOU）
+
+`uniqueSlugInBlog` のようなルールは検証の時点の DB を見るので、検証から保存までの間に別のリクエストが同じ slug を保存すると、両方とも通ります。ルールは分かりやすい失敗を早く返すために残し、最後の守りは DB のユニーク制約に任せます。制約違反は、リポジトリでルールと同じ失敗の値に変えて返すと、呼び出し側の分岐を 1 つにできます。
+
+```ts
+export const articleRepository = {
+  save: async (tx: Tx, p: Persistable<typeof article, "create" | "update">) => {
+    const { pre, next } = open(p);
+    try {
+      if (pre === null) await tx.article.insert(next);
+      else await tx.article.update(next.id, next);
+      return Result.succeed();
+    } catch (e) {
+      // ルールを通ったあとに、別のリクエストが同じ slug で保存していた
+      if (isUniqueViolation(e, "article_blog_id_slug_key")) return Result.fail("DUPLICATED_SLUG" as const);
+      throw e;
+    }
+  },
+};
+```
+
+同じレコードへの更新が重なって、あとから保存した側が先の変更を消してしまう（lost update）のを防ぐには、簡易なロックとして version 列を使う楽観ロックが使えます。`schema.persisted` に `version` を足し、保存のたびに 1 つ進めるルールを置きます。`version` は呼び出し側に渡させないので、key と value には書きません。
+
+```ts
+export const article = model({
+  name: "article",
+  schema: {
+    key: articleKey,
+    value: articleValue,
+    persisted: v.object({
+      // ...これまでの項目
+      version: v.pipe(v.number(), v.integer()),
+    }),
+  },
+});
+
+export const articleVersion = rule(article.onSave, {
+  id: "articleVersion",
+  description: "保存のたびに version を 1 つ進める",
+  when: always,
+  check: ({ pre }) => Result.succeed({ next: { version: pre === null ? 1 : pre.version + 1 } }),
+});
+```
+
+リポジトリは、読み込んだときの `pre.version` のままのときだけ更新します。更新した行が 0 件なら、検証のあとに別のリクエストが保存していたので失敗を返します。
+
+```ts
+export const articleRepository = {
+  save: async (tx: Tx, p: Persistable<typeof article, "create" | "update">) => {
+    const { pre, next } = open(p);
+    if (pre === null) {
+      await tx.article.insert(next);
+      return Result.succeed();
+    }
+    // UPDATE article SET ..., version = next.version WHERE id = next.id AND version = pre.version
+    const updated = await tx.article.updateIfVersion(next, pre.version);
+    return updated === 1 ? Result.succeed() : Result.fail("CONFLICT" as const);
+  },
+};
+```
+
+行ロックで直列にしたいときは、検証と保存を同じトランザクションの中で行い、port もそのトランザクションで読むようにします（[複数のレコードをまとめて更新する](#複数のレコードをまとめて更新する) の `articleDomainIn` を参照）。
+
+### 複数のレコードをまとめて更新する
+
+1 回のメソッド呼び出しが扱うのは 1 つのモデルかアクションです。まとめて更新するときは、ユースケース層でメソッドを対象の数だけ呼び、全部が通ってから 1 つのトランザクションで保存します。メソッドは保存をしないので、途中で失敗しても何も書き込まれていません。
+
+```ts
+export const publishAll = async (ids: readonly ArticleId[], actor: AppActor) => {
+  const persistables: Persistable<typeof article, "update">[] = [];
+  for (const id of ids) {
+    const r = await domain.article.update({ input: { id, status: "PUBLISHED" }, actor });
+    if (Result.isFailure(r)) return Result.fail({ id, failure: r.error });
+    persistables.push(r.value.persistable);
+  }
+  await db.transaction(async (tx) => {
+    for (const p of persistables) await articleRepository.save(tx, p);
+  });
+  return Result.succeed();
+};
+```
+
+この書き方は、各項目の検証が互いに影響しないときに使えます。「1 つのブログに公開できる記事は 10 件まで」のようなルールは、port で公開済みの件数を読んで確かめますが、前の項目はまだ保存していないので、その分の 1 件が port の結果に入りません。このようなときは、1 件ずつ検証して保存し、その保存を次の項目の port から読めるようにします。トランザクションを受け取る provider で `bind` を作り（`bind` は呼び出しごとに作れます）、検証と保存を同じトランザクションの中で行います。
+
+```ts
+const articleDomainIn = (tx: Tx) =>
+  bind([articleRules], {
+    providers: [
+      provide(findArticleById, (id) => articleRepository.findById(tx, id)),
+      provide(countPublishedInBlog, (blogId) => articleRepository.countPublished(tx, blogId)),
+      // ...ほかの port
+      provide(clock, () => Date.now()),
+    ],
+  });
+
+export const publishAll = (ids: readonly ArticleId[], actor: AppActor) =>
+  db.transaction(async (tx) => {
+    const domain = articleDomainIn(tx);
+    for (const id of ids) {
+      const r = await domain.article.update({ input: { id, status: "PUBLISHED" }, actor });
+      // トランザクションを巻き戻すために投げ、呼び出し元で失敗の値に戻す
+      if (Result.isFailure(r)) throw new Rollback({ id, failure: r.error });
+      await articleRepository.save(tx, r.value.persistable);
+    }
+  });
+```
+
+### API ごとに受け付ける項目を絞る
+
+ルールはモデルごとに 1 つなので、「この API では公開だけを受け付ける」という制限はユースケース層の関数の引数の型で表します。
+
+```ts
+export const publishArticle = (input: { readonly id: ArticleId }, actor: AppActor) =>
+  domain.article.update({ input: { id: input.id, status: "PUBLISHED" }, actor });
+```
+
+項目を指定したこと自体に意味があるルール（「一度決めたら変えられない」など）は、API ではなくモデルのルールとして [`given`](#組み込みの-when-ビルダー) で書きます。
+
+### HTTP などのリクエストと結び付ける
+
+リクエストのデコードと、失敗をレスポンスに変える処理はプレゼンテーション層に書きます。JSON の文字列を数値や `Date` に戻すような整形は、value スキーマではなくここで行います（[`model`](#モデルを定義する-model) を参照）。失敗は `step` で分岐できます。
+
+```ts
+const PublishAtBody = v.object({ publishAt: v.pipe(v.string(), v.isoTimestamp()) });
+
+export const handlePatchPublishAt = async (params: { id: string }, body: unknown, actor: AppActor) => {
+  const parsed = v.safeParse(PublishAtBody, body);
+  if (!parsed.success) return { status: 400, body: parsed.issues };
+
+  const r = await domain.article.update({
+    input: { id: params.id, publishAt: Date.parse(parsed.output.publishAt) },
+    actor,
+  });
+  if (Result.isSuccess(r)) {
+    await db.transaction((tx) => articleRepository.save(tx, r.value.persistable));
+    return { status: 200 };
+  }
+  switch (r.error.step) {
+    case "input":
+      return { status: 400, body: r.error.error.issues };
+    case "load":
+      return { status: r.error.error === "ARTICLE_NOT_FOUND" ? 404 : 500 };
+    case "memberOnly":
+      return { status: 403 };
+    default:
+      return { status: 422, body: { step: r.error.step } };
+  }
+};
+```
+
+GraphQL のように成功と失敗を union 型で返せる層では、`@praha/byethrow` の `Result`（`{ type: "Success", value }` / `{ type: "Failure", error }`）を、失敗も含めてそのまま返せます。この場合、レスポンスへの変換は書かずに済みます。
+
+### 時間がたったら状態を変える・処理をつなぐ
+
+ライブラリは自分から動きません。時間がたったら状態を変えるには、定期実行のジョブが対象を探してメソッドを呼びます。遷移してよいかはふだんと同じルールが判定するので、ジョブ用の `actor` を決めて、ルールの側でその `actor` を許可します。
+
+```ts
+export const archiveOldArticles = async () => {
+  const ids = await findArticlesToArchive(Date.now() - 365 * 24 * 60 * 60 * 1000);
+  for (const id of ids) {
+    const r = await domain.article.update({ input: { id, status: "ARCHIVED" }, actor: systemActor });
+    if (Result.isSuccess(r)) await db.transaction((tx) => articleRepository.save(tx, r.value.persistable));
+  }
+};
+```
+
+「公開されたら別の処理を始める」のように処理をつなぐときは、`emit` が返したイベントを配送したあと、受け取ったハンドラが次のメソッドを呼びます。
+
+```ts
+export const handleEvent = async (e: DomainEvent<typeof articleRules>) => {
+  switch (e.type) {
+    case "ARTICLE_PUBLISHED":
+      return notifyReviewer(e.reviewerId, e.articleId);
+    case "ARTICLE_DELETED":
+      return;
+  }
+};
+```
+
+### port を並列に呼ぶ
+
+ライブラリは port の呼び出しを並べ替えたり、まとめたりしません（`cached` は同じ引数の呼び出しを 1 回にするだけです）。独立した取得を並列に呼びたいときは、`check` や `fetch` の中で `Promise.all` を使います。
+
+```ts
+check: async ({ next }, { findUser }) => {
+  const [author, reviewer] = await Promise.all([findUser(next.authorId), findUser(next.reviewerId)]);
+  if (Result.isFailure(author)) return author;
+  if (Result.isFailure(reviewer)) return reviewer;
+  return author.value && reviewer.value ? Result.succeed() : Result.fail("USER_NOT_FOUND");
+},
+```
+
+### イベントを配送する
+
+`emit` が返したイベントを送る・キューに積むのは、ユースケース層や基盤の仕事です。保存に成功したときだけ配送したいときは、[`emit` の例](#条件に応じてイベントを発行する-emit) のように保存と同じトランザクションで outbox に記録し、別の処理が outbox から送ります。冪等キーや相関 ID が要るなら `event` に含めるか、outbox に書くときに付けます。
+
+外部への送信に成功したときだけ状態を変えたい（決済が通ったら公開する、など）ときは、メソッドが保存をしないことを使って、検証、送信、保存の順に呼びます。
+
+```ts
+const r = await domain.article.update({ input: { id, status: "PUBLISHED" }, actor });
+if (Result.isFailure(r)) return r;
+const charged = await chargePayment(id); // 検証を通ってから外部へ送る
+if (Result.isFailure(charged)) return charged;
+await db.transaction((tx) => articleRepository.save(tx, r.value.persistable));
+```
+
+検証から保存までの間に状態が変わりうる点は [並行実行](#並行実行でも一意性などを守るtoctou) と同じです。
