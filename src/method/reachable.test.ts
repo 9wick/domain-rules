@@ -2,7 +2,6 @@ import { Result } from "@praha/byethrow";
 import * as v from "valibot";
 import { describe, expect, expectTypeOf, test } from "vite-plus/test";
 import { defineModel } from "../definition/model.ts";
-import { immutable } from "../pipeline/builtin-rules.ts";
 import { rule } from "../pipeline/rule.ts";
 import { ruleset } from "../pipeline/ruleset.ts";
 import { changed, given, not, onCreate } from "../pipeline/when/builders.ts";
@@ -95,8 +94,7 @@ const setup = (stored: Stored = { id: "i1", a: 0, b: 5 }) => {
         when: changed("b"),
         check: (s) => failWhen("B_CHANGED", s.next.b === 6),
       }),
-    )
-    .add(immutable(item.onSave, ["a"]));
+    );
   return modelRules(item)
     .load({ requires: { findItem }, fetch: ({ input }, { findItem }) => findItem(input.id) })
     .save(save)
@@ -122,14 +120,14 @@ describe("呼び出し方で当たらない rule の失敗は、メソッドの�
   test("update で指定した項目の rule は残る", async () => {
     const r = await methods.update({ input: { id: "i1", a: 1, b: NO_UPDATE, c: NO_UPDATE }, actor });
     expectTypeOf<StepOf<typeof r>>().toEqualTypeOf<
-      Always | "load" | "updateOnly" | "aGiven" | "aChanged" | "aFromZero" | "bChanged" | "immutable"
+      Always | "load" | "updateOnly" | "aGiven" | "aChanged" | "aFromZero" | "bChanged"
     >();
   });
 
   test("値と NO_UPDATE のどちらもありうる型の項目は、指定したかもしれないものとして残す", async () => {
     const r = await methods.update({ input: { id: "i1", a: either(1), b: NO_UPDATE, c: NO_UPDATE }, actor });
     expectTypeOf<StepOf<typeof r>>().toEqualTypeOf<
-      Always | "load" | "updateOnly" | "aGiven" | "aChanged" | "aFromZero" | "bChanged" | "immutable"
+      Always | "load" | "updateOnly" | "aGiven" | "aChanged" | "aFromZero" | "bChanged"
     >();
   });
 
@@ -147,7 +145,7 @@ describe("呼び出し方で当たらない rule の失敗は、メソッドの�
     >();
     expectTypeOf<StepOf<typeof updated>>().toEqualTypeOf<Always | "load" | "updateOnly" | "bChanged">();
     expectTypeOf<StepOf<typeof unknown>>().toEqualTypeOf<
-      Always | "load" | "createOnly" | "updateOnly" | "aGiven" | "aChanged" | "aFromZero" | "bChanged" | "immutable"
+      Always | "load" | "createOnly" | "updateOnly" | "aGiven" | "aChanged" | "aFromZero" | "bChanged"
     >();
   });
 

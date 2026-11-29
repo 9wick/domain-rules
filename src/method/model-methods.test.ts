@@ -209,6 +209,66 @@ describe("update", () => {
   });
 });
 
+type Post = { id: string; tenantId: string; n: number; code: string };
+const post = defineModel<Operator>()({
+  name: "post",
+  schema: {
+    key: v.object({ id: v.optional(v.string()), tenantId: v.string() }),
+    value: v.object({ n: v.number(), code: v.string() }),
+    persisted: v.object({ id: v.string(), tenantId: v.string(), n: v.number(), code: v.string() }),
+    immutableFields: ["code"],
+  },
+});
+const storedPost: Post = { ...stored, code: "c1" };
+const loadPost = (calls: string[]): LoadRun<Key, Operator, Post, LoadError> => ({
+  run: async ({ input }) => (calls.push(input.id), Result.succeed(storedPost)),
+});
+const ctx: BindCtx = { invocation: () => invocationOf(new Context([]), 0) };
+const passThrough = (
+  code?: string,
+): SaveRun<Post, Key & { n: number; code: string }, Post, Operator, Operator, never, never> => ({
+  run: async (s) =>
+    Result.succeed({
+      state: { next: { ...s.next, id: s.next.id ?? "new", code: code ?? s.next.code }, actor: s.actor },
+      events: [],
+    }),
+});
+
+describe("作成のあとに変えられない項目", () => {
+  test("update の入力にあれば、既存と同じ値でも取得の前に input で失敗する", async () => {
+    const calls: string[] = [];
+    const update = updateMethod(post, loadPost(calls), passThrough())(ctx);
+    const input: object = { id: "i1", tenantId: "t1", code: "c1" };
+    // @ts-expect-error 型付きのコードからは書けない。型のない入力から来た場合を確かめる
+    const r = await update({ input, actor: operator });
+    expect(Result.unwrapError(r)).toEqual({
+      step: "input",
+      error: { issues: [{ message: "field is immutable after creation: code", path: ["code"] }] },
+    });
+    expect(calls).toEqual([]);
+  });
+
+  test("作成では書け、更新では既存の値のまま残る", async () => {
+    const created = await createMethod(post, passThrough())(ctx)({
+      input: { tenantId: "t1", n: 1, code: "c9" },
+      actor: operator,
+    });
+    expect(open(Result.unwrap(created).persistable).next.code).toBe("c9");
+    const updated = await updateMethod(post, loadPost([]), passThrough())(ctx)({
+      input: { id: "i1", tenantId: "t1", n: 2 },
+      actor: operator,
+    });
+    expect(open(Result.unwrap(updated).persistable).next).toEqual({ ...storedPost, n: 2 });
+  });
+
+  test("rule が更新で書き換えたら、domain のコードの誤りなので Panic にする", async () => {
+    const update = updateMethod(post, loadPost([]), passThrough("changed"))(ctx);
+    await expect(update({ input: { id: "i1", tenantId: "t1", n: 2 }, actor: operator })).rejects.toThrow(
+      "post: rules changed fields immutable after creation: code",
+    );
+  });
+});
+
 describe("項目をまたぐ検証", () => {
   type Range = { id: string; from: number; to: number };
   type RangeValue = { id?: string | undefined } & { from: number; to: number };

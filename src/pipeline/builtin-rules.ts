@@ -1,79 +1,13 @@
 import * as Result from "../shared/result.ts";
 import type { Track, TrackKind } from "../definition/track.ts";
 import type { NoPorts } from "../port/port.ts";
-import type { ByValueKeys } from "../shared/by-value.ts";
 import { rule, type Rule } from "./rule.ts";
-import { changed, onCreate } from "./when/builders.ts";
 import { always } from "./when/step.ts";
-import { describeWhen, whenOf, type Always } from "./when/when.ts";
+import type { Always } from "./when/when.ts";
 
 const valueOf = (o: object | null, f: string): unknown => (o === null ? undefined : new Map(Object.entries(o)).get(f));
 
 type SaveTrackState = { readonly pre: object | null; readonly next: object };
-
-// and(not(onCreate), or(changed(...))) と同じ形
-type ImmutableShape<F> = {
-  readonly k: "and";
-  readonly c: readonly [
-    { readonly k: "not"; readonly c: { readonly k: "onCreate" } },
-    { readonly k: "or"; readonly c: readonly { readonly k: "changed"; readonly f: F; readonly create: true }[] },
-  ];
-};
-
-const immutableRule = <
-  T extends string,
-  S extends SaveTrackState,
-  const I extends string,
-  const F extends ByValueKeys<S["next"]>,
->(
-  track: Track<"save", T, S>,
-  fields: readonly F[],
-  id: I,
-) => {
-  const changedField = (s: S) => fields.find((f) => !Object.is(valueOf(s.pre, f), valueOf(s.next, f)));
-  return rule(track, {
-    id,
-    description: `fields immutable after creation: ${fields.join(", ")}`,
-    // 説明は and(not(onCreate), or(changed(...))) と同じ形にする。判定は項目の数によらず1つの関数で書く
-    when: whenOf<"save", S, ImmutableShape<F>>(
-      {
-        kind: "and",
-        conditions: [
-          { kind: "not", condition: describeWhen(onCreate) },
-          { kind: "or", conditions: fields.map((f) => describeWhen(changed(f))) },
-        ],
-      },
-      (s) => s.pre !== null && changedField(s) !== undefined,
-    ),
-    check: (s) => {
-      const field = changedField(s);
-      return field === undefined ? Result.succeed() : Result.fail({ code: "IMMUTABLE_FIELD_CHANGED" as const, field });
-    },
-  });
-};
-
-// id は既定で "immutable"。同じ線路に複数置いて失敗の step でも区別したいときだけ、id を渡して変える
-export function immutable<T extends string, S extends SaveTrackState, const F extends ByValueKeys<S["next"]>>(
-  track: Track<"save", T, S>,
-  fields: readonly F[],
-): ReturnType<typeof immutableRule<T, S, "immutable", F>>;
-export function immutable<
-  T extends string,
-  S extends SaveTrackState,
-  const I extends string,
-  const F extends ByValueKeys<S["next"]>,
->(
-  track: Track<"save", T, S>,
-  fields: readonly F[],
-  options: { readonly id: I },
-): ReturnType<typeof immutableRule<T, S, I, F>>;
-export function immutable<T extends string, S extends SaveTrackState>(
-  track: Track<"save", T, S>,
-  fields: readonly ByValueKeys<S["next"]>[],
-  options: { readonly id: string } = { id: "immutable" },
-) {
-  return immutableRule(track, fields, options.id);
-}
 
 type NextOf<S> = S extends { readonly next: infer X } ? X : never;
 type PreOf<S> = S extends { readonly pre: infer X } ? Exclude<X, null> : never;

@@ -72,7 +72,7 @@ export type Always = When<TrackKind, unknown, { readonly k: "always" }> & {
 };
 export type IsAlways<W> = W extends { readonly description: { readonly kind: "always" } } ? true : false;
 
-// 説明の付いた when を作る。immutable のように、組み合わせの説明を持つ when をライブラリの中で作るときにも使う
+// 説明の付いた when を作る。組み合わせの説明を持つ when をライブラリの中で作るときにも使う
 export const whenOf = <K extends TrackKind, Need, D extends Shape = Opaque>(
   description: WhenDescription,
   f: (s: Need) => boolean,

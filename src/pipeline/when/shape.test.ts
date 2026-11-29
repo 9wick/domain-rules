@@ -1,11 +1,9 @@
 import { describe as group, expect, expectTypeOf, test } from "vite-plus/test";
 import { NO_CONDITION } from "../../shared/undefined-meanings.ts";
-import { immutable } from "../builtin-rules.ts";
 import { actor, and, changed, describe, given, next, not, onCreate, or, pre } from "./builders.ts";
 import { evaluate, type Evaluate, type RuntimeFacts } from "./shape.ts";
 import { always } from "./step.ts";
 import { describeWhen, type ShapeOf } from "./when.ts";
-import { Track } from "../../definition/track.ts";
 
 // 型の判定(Evaluate)は、builder が型に付けた形から答える。実行時の判定(evaluate)は、同じ builder が作った説明から答える。
 // 2つが同じ呼び出しで同じ答えになることを、builder ごとに確かめる。型アサーションで失敗の型を絞る根拠になる
@@ -91,18 +89,5 @@ group("builder の形と説明は、同じ呼び出しで同じ答えになる",
       evaluate(either.description, updated("a")),
       evaluate(negated.description, updated("a")),
     ]).toEqual(["no", "maybe", "yes", "no", "no"]);
-  });
-
-  test("immutable は、並べた項目のどれも指定も書き換えもしていなければ当たらない", () => {
-    const track = new Track<"save", "item", { readonly pre: Item | null; readonly next: Item }>("save", "item");
-    const w = immutable(track, ["a", "b"]).when;
-    expectTypeOf<Evaluate<ShapeOf<typeof w>, Updated<never>, never>>().toEqualTypeOf<"no">();
-    expectTypeOf<Evaluate<ShapeOf<typeof w>, Updated<"b">, never>>().toEqualTypeOf<"maybe">();
-    expectTypeOf<Evaluate<ShapeOf<typeof w>, Created, never>>().toEqualTypeOf<"no">();
-    expect([
-      evaluate(w.description, updated()),
-      evaluate(w.description, updated("b")),
-      evaluate(w.description, created),
-    ]).toEqual(["no", "maybe", "no"]);
   });
 });
