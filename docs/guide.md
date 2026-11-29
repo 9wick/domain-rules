@@ -1042,14 +1042,17 @@ check: async ({ next }, { findUser }) => {
 
 `emit` が返したイベントを送る・キューに積むのは、ユースケース層や基盤の仕事です。保存に成功したときだけ配送したいときは、[`emit` の例](#条件に応じてイベントを発行する-emit) のように保存と同じトランザクションで outbox に記録し、別の処理が outbox から送ります。冪等キーや相関 ID が要るなら `event` に含めるか、outbox に書くときに付けます。
 
-外部への送信に成功したときだけ状態を変えたい（決済が通ったら公開する、など）ときは、メソッドが保存をしないことを使って、検証、送信、保存の順に呼びます。
+外部への送信に成功したときだけ状態を変えたいときは、メソッドが保存をしないことを使って、検証、送信、保存の順に呼べます。ただしこの順では、送信のあとに保存が失敗することがあります（[楽観ロック](#並行実行でも一意性などを守るtoctou) の `CONFLICT` など）。そのため使えるのは、送信を取り消せるか、残っても困らないときだけです。たとえば、記事に `coverImageKey` 項目があり、画像を外部ストレージに置けたらそのキーを保存する場合です。
 
 ```ts
-const r = await domain.article.update({ input: { id, status: "PUBLISHED" }, actor });
+const key = `covers/${crypto.randomUUID()}`;
+const r = await domain.article.update({ input: { id, coverImageKey: key }, actor });
 if (Result.isFailure(r)) return r;
-const charged = await chargePayment(id); // 検証を通ってから外部へ送る
-if (Result.isFailure(charged)) return charged;
-await db.transaction((tx) => articleRepository.save(tx, r.value.persistable));
+const uploaded = await storage.put(key, image); // 検証を通ってから外部へ置く
+if (Result.isFailure(uploaded)) return uploaded;
+const saved = await db.transaction((tx) => articleRepository.save(tx, r.value.persistable));
+if (Result.isFailure(saved)) await storage.delete(key); // 保存できなかったら置いた画像を消す
+return saved;
 ```
 
-検証から保存までの間に状態が変わりうる点は [並行実行](#並行実行でも一意性などを守るtoctou) と同じです。
+決済のように取り消せない送信は、この順にしません。先に「決済待ち」の状態を保存してから冪等キーを付けて送り、結果を次の `update` で保存します。送信の結果が分からないまま止まったときは、同じ冪等キーで送り直せます。
