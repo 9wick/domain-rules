@@ -155,7 +155,7 @@ export const newArticleId = port("newArticleId").of<() => ArticleIdNew, InfraErr
 - `port` は特定のモデルやフェーズに紐づかないため、保存・削除・アクションのどのルールからも呼び出せます。
 - **オンデマンド取得**: データの取得は `check` が `port` を呼び出したタイミングでのみ行われます。ライブラリが先回りして一括取得することはありません。
 - `check` の中では `await findBlog(id)` のように呼び出し、`Result<Blog | null, InfraError>` が返ります。エラーをそのままルールの失敗にするか、別のエラー型に変換するかは `check` 側で制御します。
-- **`cached(p)` とキャッシュ方針**: `cached(p)` でラップすると、1 回のメソッド実行中に同じ引数で 2 回目以降呼ばれたとき、実処理を実行せず 1 回目の結果を再利用します。ドメインルールは最新の状態で検証する前提のため、リクエストをまたぐキャッシュは行わず、実行終了とともに破棄されます（異なる引数をまとめるバッチ化や自動並列化は行いません。まとめたいときの書き方は [port の呼び出しをまとめる・並列にする](#port-の呼び出しをまとめる並列にする) 参照）。引数は 1 つずつ値で比べるので（`undefined` と `null` は別、`NaN` どうしは同じ）、`cached` にできるのは引数が文字列・数値・BigInt・真偽値・symbol・`null`・`undefined` だけの port です。object や配列を取る port に付けると型エラーになります。
+- **`cached(p)` とキャッシュ方針**: `cached(p)` でラップすると、1 回のメソッド実行中に同じ引数で 2 回目以降呼ばれたとき、実処理を実行せず 1 回目の結果を再利用します。ドメインルールは最新の状態で検証する前提のため、リクエストをまたぐキャッシュは行わず、実行終了とともに破棄されます（異なる引数をまとめるバッチ化や自動並列化は行いません。並列に呼ぶ書き方は [port を並列に呼ぶ](#port-を並列に呼ぶ) 参照）。引数は 1 つずつ値で比べるので（`undefined` と `null` は別、`NaN` どうしは同じ）、`cached` にできるのは引数が文字列・数値・BigInt・真偽値・symbol・`null`・`undefined` だけの port です。object や配列を取る port に付けると型エラーになります。
 
 ---
 
@@ -867,7 +867,47 @@ export const articleRepository = {
 };
 ```
 
-行ロックで直列にしたいときは、トランザクションを受け取る provider で `bind` を作り、検証と保存を同じトランザクションの中で行います（`bind` は呼び出しごとに作れます）。
+同じレコードへの更新が重なって、あとから保存した側が先の変更を消してしまう（lost update）のを防ぐには、簡易なロックとして version 列を使う楽観ロックが使えます。`schema.persisted` に `version` を足し、保存のたびに 1 つ進めるルールを置きます。`version` は呼び出し側に渡させないので、key と value には書きません。
+
+```ts
+export const article = model({
+  name: "article",
+  schema: {
+    key: articleKey,
+    value: articleValue,
+    persisted: v.object({
+      // ...これまでの項目
+      version: v.pipe(v.number(), v.integer()),
+    }),
+  },
+});
+
+export const articleVersion = rule(article.onSave, {
+  id: "articleVersion",
+  description: "保存のたびに version を 1 つ進める",
+  when: always,
+  check: ({ pre }) => Result.succeed({ next: { version: pre === null ? 1 : pre.version + 1 } }),
+});
+```
+
+リポジトリは、読み込んだときの `pre.version` のままのときだけ更新します。更新した行が 0 件なら、検証のあとに別のリクエストが保存していたので失敗を返します。
+
+```ts
+export const articleRepository = {
+  save: async (tx: Tx, p: Persistable<typeof article, "create" | "update">) => {
+    const { pre, next } = open(p);
+    if (pre === null) {
+      await tx.article.insert(next);
+      return Result.succeed();
+    }
+    // UPDATE article SET ..., version = next.version WHERE id = next.id AND version = pre.version
+    const updated = await tx.article.updateIfVersion(next, pre.version);
+    return updated === 1 ? Result.succeed() : Result.fail("CONFLICT" as const);
+  },
+};
+```
+
+行ロックで直列にしたいときは、検証と保存を同じトランザクションの中で行い、port もそのトランザクションで読むようにします（[複数のレコードをまとめて更新する](#複数のレコードをまとめて更新する) の `articleDomainIn` を参照）。
 
 ### 複数のレコードをまとめて更新する
 
@@ -888,7 +928,30 @@ export const publishAll = async (ids: readonly ArticleId[], actor: AppActor) => 
 };
 ```
 
-「1 つのブログに公開できる記事は 10 件まで」のように、まとめた全体にかかる条件は、1 件ずつのルールからは見えません。ユースケース層で確かめるか、まとめた入力を受け取る `action` を定義して、そのルールに書きます。
+この書き方は、各項目の検証が互いに影響しないときに使えます。「1 つのブログに公開できる記事は 10 件まで」のようなルールは、port で公開済みの件数を読んで確かめますが、前の項目はまだ保存していないので、その分の 1 件が port の結果に入りません。このようなときは、1 件ずつ検証して保存し、その保存を次の項目の port から読めるようにします。トランザクションを受け取る provider で `bind` を作り（`bind` は呼び出しごとに作れます）、検証と保存を同じトランザクションの中で行います。
+
+```ts
+const articleDomainIn = (tx: Tx) =>
+  bind([articleRules], {
+    providers: [
+      provide(findArticleById, (id) => articleRepository.findById(tx, id)),
+      provide(countPublishedInBlog, (blogId) => articleRepository.countPublished(tx, blogId)),
+      // ...ほかの port
+      provide(clock, () => Date.now()),
+    ],
+  });
+
+export const publishAll = (ids: readonly ArticleId[], actor: AppActor) =>
+  db.transaction(async (tx) => {
+    const domain = articleDomainIn(tx);
+    for (const id of ids) {
+      const r = await domain.article.update({ input: { id, status: "PUBLISHED" }, actor });
+      // トランザクションを巻き戻すために投げ、呼び出し元で失敗の値に戻す
+      if (Result.isFailure(r)) throw new Rollback({ id, failure: r.error });
+      await articleRepository.save(tx, r.value.persistable);
+    }
+  });
+```
 
 ### API ごとに受け付ける項目を絞る
 
@@ -933,6 +996,8 @@ export const handlePatchPublishAt = async (params: { id: string }, body: unknown
 };
 ```
 
+GraphQL のように成功と失敗を union 型で返せる層では、`@praha/byethrow` の `Result`（`{ type: "Success", value }` / `{ type: "Failure", error }`）を、失敗も含めてそのまま返せます。この場合、レスポンスへの変換は書かずに済みます。
+
 ### 時間がたったら状態を変える・処理をつなぐ
 
 ライブラリは自分から動きません。時間がたったら状態を変えるには、定期実行のジョブが対象を探してメソッドを呼びます。遷移してよいかはふだんと同じルールが判定するので、ジョブ用の `actor` を決めて、ルールの側でその `actor` を許可します。
@@ -960,27 +1025,9 @@ export const handleEvent = async (e: DomainEvent<typeof articleRules>) => {
 };
 ```
 
-### port の呼び出しをまとめる・並列にする
+### port を並列に呼ぶ
 
-`cached` は同じ引数の呼び出しを 1 回にするだけです。異なる引数の取得を 1 回にまとめたいときは、複数の引数を受け取る port を宣言します（配列を受け取る port には `cached` は付けられません）。
-
-```ts
-const findUsers = port("findUsers").of<(ids: readonly UserId[]) => readonly User[], InfraError>();
-
-export const participantsAreActive = rule(article.onSave, {
-  id: "participantsAreActive",
-  description: "著者とレビュアーが停止されていない",
-  requires: { findUsers },
-  when: always,
-  check: async ({ next }, { findUsers }) => {
-    const users = await findUsers([next.authorId, next.reviewerId]);
-    if (Result.isFailure(users)) return users;
-    return users.value.some((u) => u.suspended) ? Result.fail("USER_SUSPENDED") : Result.succeed();
-  },
-});
-```
-
-並列に呼びたいときは、`check` や `fetch` の中で `Promise.all` を使います。
+ライブラリは port の呼び出しを並べ替えたり、まとめたりしません（`cached` は同じ引数の呼び出しを 1 回にするだけです）。独立した取得を並列に呼びたいときは、`check` や `fetch` の中で `Promise.all` を使います。
 
 ```ts
 check: async ({ next }, { findUser }) => {
@@ -989,61 +1036,6 @@ check: async ({ next }, { findUser }) => {
   if (Result.isFailure(reviewer)) return reviewer;
   return author.value && reviewer.value ? Result.succeed() : Result.fail("USER_NOT_FOUND");
 },
-```
-
-### 呼び出し側が決めた ID で作成する
-
-`create` は入力の `id` を受け付けません。呼び出し側が ID を決めたいときは、key とは別の名前の項目（ここでは `requestedId`）を value に置き、ID を決めるルールでそれを使います。
-
-```ts
-const deviceKey = v.object({ id: v.optional(DeviceIdSchema) });
-const deviceValue = v.object({
-  name: v.pipe(v.string(), v.minLength(1)),
-  requestedId: v.optional(DeviceIdSchema), // 作成時に呼び出し側が決めた ID
-});
-
-export const device = model({
-  name: "device",
-  schema: {
-    key: deviceKey,
-    value: deviceValue,
-    persisted: v.object({ id: DeviceIdSchema, name: deviceValue.entries.name }),
-  },
-});
-
-export const deviceIdDecided = rule(device.onSave, {
-  id: "deviceIdDecided",
-  description: "作成時は指定された ID か採番した ID、更新時は既存の ID",
-  requires: { findDevice, newDeviceId },
-  when: always,
-  check: async ({ pre, input }, { findDevice, newDeviceId }) => {
-    if (pre !== null) {
-      return input.requestedId === undefined ? Result.succeed({ next: { id: pre.id } }) : Result.fail("ID_IS_FIXED");
-    }
-    if (input.requestedId === undefined) {
-      const id = await newDeviceId();
-      return Result.isFailure(id) ? id : Result.succeed({ next: { id: id.value } });
-    }
-    const found = await findDevice(input.requestedId);
-    if (Result.isFailure(found)) return found;
-    return found.value === null ? Result.succeed({ next: { id: input.requestedId } }) : Result.fail("ID_TAKEN");
-  },
-});
-```
-
-- 封をした値の `next` には `requestedId` も残るので、リポジトリでは保存する項目を選んで書き込みます。
-- 指定された ID が使われていないかの確認は検証の時点のものなので、[並行実行](#並行実行でも一意性などを守るtoctou) と同じく DB の主キー制約と組み合わせます。
-
-「その ID が無ければ作成、あれば更新」（PUT のような操作）は、ユースケース層で `update` を呼び、見つからなかったときだけ `create` を呼びます。
-
-```ts
-export const putDevice = async (id: DeviceId, value: { readonly name: string }, actor: AppActor) => {
-  const updated = await domain.device.update({ input: { id, ...value }, actor });
-  if (Result.isSuccess(updated) || updated.error.step !== "load" || updated.error.error !== "DEVICE_NOT_FOUND") {
-    return updated;
-  }
-  return domain.device.create({ input: { ...value, requestedId: id }, actor });
-};
 ```
 
 ### イベントを配送する
