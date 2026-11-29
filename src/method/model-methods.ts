@@ -1,8 +1,8 @@
 import * as Result from "../shared/result.ts";
 import type { StandardSchemaV1 } from "@standard-schema/spec";
-import type { DeleteState, Model, SaveState, ValueOf } from "../definition/model.ts";
+import type { DeleteState, Model, OptionalKeys, SaveState, ValueOf } from "../definition/model.ts";
 import type { Invocation } from "../port/invocation.ts";
-import { CREATE_NEW } from "../shared/undefined-meanings.ts";
+import { CREATE_NEW, USE_DEFAULT, type Intended, type NO_UPDATE } from "../shared/undefined-meanings.ts";
 import type { Args, BindCtx } from "./context.ts";
 import { seal, type Deletable, type Persistable } from "./seal.ts";
 import {
@@ -12,6 +12,8 @@ import {
   unknownKeys,
   validatePartial,
   validateWhole,
+  without,
+  withoutKey,
   type InputFailure,
   type State,
 } from "./validate.ts";
@@ -51,10 +53,13 @@ export type Removed<S, Ev> = { readonly deletable: S; readonly events: readonly 
 type IdOf<KI> = NonNullable<Partial<KI>["id" & keyof Partial<KI>]>;
 // update と delete は既存の値を id で指すので、key の id だけは必須にする
 type WithId<KI> = Omit<KI, "id"> & { readonly id: IdOf<KI> };
-// create は id を受け取らず、key と value の全体を受け取る
-type CreateInput<KI, VI> = Omit<KI, "id"> & VI;
-// update は key で既存の値を指し、value は変える項目だけを受け取る
-type UpdateInput<KI, VI> = WithId<KI> & Partial<VI>;
+// create は id を受け取らず、key と value の全体を受け取る。value の省略できる項目は既定に任せられる
+type CreateInput<KI, VI> = Omit<KI, "id"> &
+  Omit<VI, OptionalKeys<VI>> &
+  Intended<Pick<VI, OptionalKeys<VI>>, USE_DEFAULT>;
+// update は key で既存の値を指し、value は項目ごとに新しい値か、変えないかを受け取る
+type UpdateInput<KI, VI> = WithId<KI> & Intended<VI, NO_UPDATE>;
+type UpsertInput<KI, VI> = (CreateInput<KI, VI> & Intended<{ readonly id: never }, CREATE_NEW>) | UpdateInput<KI, VI>;
 
 export type CreateMethod<N extends string, KI, KO, VI, VO, P, Act, A, E, Ev> = (
   args: Args<CreateInput<KI, VI>, Act>,
@@ -66,7 +71,7 @@ export type UpdateMethod<N extends string, KI, KO, VI, VO, P, Act, Pre, A, E, LE
   InputFailure | LoadFailureOf<LE> | E
 >;
 export type UpsertMethod<N extends string, KI, KO, VI, VO, P, Act, Pre, A, E, LE, Ev> = (
-  args: Args<CreateInput<KI, VI> | UpdateInput<KI, VI>, Act>,
+  args: Args<UpsertInput<KI, VI>, Act>,
 ) => Result.ResultAsync<
   Saved<Persistable<Model<N, KI, KO, VI, VO, P, Act>, "create" | "update", Pre, A>, Ev>,
   InputFailure | LoadFailureOf<LE> | E
@@ -122,7 +127,7 @@ const createIn = async <N extends string, KI, KO, VI, VO, P, Act, A, E, Ev>(
   const { key, value } = model.schema;
   const unknown = unknownKeys(input, (k) => k !== "id" && isEntry(model, k));
   const k = await validateWhole(key, pickEntries(model.entries.key, input));
-  const v = await validateWhole(value, pickEntries(model.entries.value, input));
+  const v = await validateWhole(value, without(pickEntries(model.entries.value, input), USE_DEFAULT));
   const issues = failedIssues(unknown, k, v);
   if (issues.length > 0 || k.type === "Failure" || v.type === "Failure") return Result.fail(inputFailure(issues));
   const next: ValueOf<KO, VO> = { ...k.value, ...v.value };
@@ -274,7 +279,7 @@ export const upsertMethod =
   ({ input, actor }) => {
     const fields: State = input;
     return fields["id"] === CREATE_NEW
-      ? createIn(ctx, model, rules, fields, actor)
+      ? createIn(ctx, model, rules, withoutKey(fields, "id"), actor)
       : updateIn(ctx, model, load, rules, fields, actor);
   };
 

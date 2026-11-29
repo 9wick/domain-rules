@@ -35,6 +35,12 @@ export const unknownKeys = (input: State, allowed: (key: string) => boolean): St
     .filter((key) => !allowed(key))
     .map((key) => ({ message: `unknown field not in schema: ${key}`, path: [key] }));
 
+// 入力から、値の代わりに意思を書いた項目を除く
+export const without = (input: State, intent: unknown): State =>
+  Object.fromEntries(Object.entries(input).filter(([, v]) => v !== intent));
+export const withoutKey = (input: State, key: string): State =>
+  Object.fromEntries(Object.entries(input).filter(([k]) => k !== key));
+
 const definedEntries = (input: State): State =>
   Object.fromEntries(Object.entries(input).filter(([, v]) => v !== undefined));
 

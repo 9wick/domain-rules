@@ -2,9 +2,8 @@ import * as Result from "../shared/result.ts";
 import type { Track, TrackKind } from "../definition/track.ts";
 import type { NoPorts } from "../port/port.ts";
 import type { ByValueKeys } from "../shared/by-value.ts";
-import { USE_DEFAULT } from "../shared/undefined-meanings.ts";
 import { rule, type Rule } from "./rule.ts";
-import { changed, onCreate } from "./when/builders.ts";
+import { changed, NO_CONDITIONS, onCreate } from "./when/builders.ts";
 import { always } from "./when/step.ts";
 import { describeWhen, whenOf, type Always } from "./when/when.ts";
 
@@ -27,7 +26,7 @@ const immutableRule = <T extends string, S extends SaveTrackState, const I exten
         kind: "and",
         conditions: [
           { kind: "not", condition: describeWhen(onCreate) },
-          { kind: "or", conditions: fields.map((f) => describeWhen(changed(f))) },
+          { kind: "or", conditions: fields.map((f) => describeWhen(changed(f, NO_CONDITIONS))) },
         ],
       },
       (s) => s.pre !== null && changedField(s) !== undefined,
@@ -114,7 +113,7 @@ const defaultFieldsRule = <T extends string, S extends SaveTrackState, const I e
   const filled = (s: S) =>
     Object.fromEntries(
       Object.entries(spec)
-        .filter(([f]) => valueOf(s.next, f) === USE_DEFAULT)
+        .filter(([f]) => valueOf(s.next, f) === undefined)
         .map(([f, d]) => [f, typeof d === "function" ? d(s) : d]),
     );
   return rule(track, {
