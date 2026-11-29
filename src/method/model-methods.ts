@@ -54,9 +54,11 @@ type IdOf<KI> = NonNullable<Partial<KI>["id" & keyof Partial<KI>]>;
 // update と delete は既存の値を id で指すので、key の id だけは必須にする
 type WithId<KI> = Omit<KI, "id"> & { readonly id: IdOf<KI> };
 // create は id を受け取らず、key と value の全体を受け取る。value の省略できる項目は既定に任せられる
-type CreateInput<KI, VI> = Omit<KI, "id"> &
-  Omit<VI, OptionalKeys<VI>> &
-  Intended<Pick<VI, OptionalKeys<VI>>, USE_DEFAULT>;
+// Omit と Pick は union の共通の項目しか見ないので、value が union なら分岐ごとに組み替える
+type CreateValue<VI> = VI extends unknown
+  ? Omit<VI, OptionalKeys<VI>> & Intended<Pick<VI, OptionalKeys<VI>>, USE_DEFAULT>
+  : never;
+type CreateInput<KI, VI> = Omit<KI, "id"> & CreateValue<VI>;
 // update は key で既存の値を指し、value は項目ごとに新しい値か、変えないかを受け取る
 type UpdateInput<KI, VI> = WithId<KI> & Intended<VI, NO_UPDATE>;
 type UpsertInput<KI, VI> = (CreateInput<KI, VI> & Intended<{ readonly id: never }, CREATE_NEW>) | UpdateInput<KI, VI>;
