@@ -2,8 +2,10 @@ import * as Result from "../../shared/result.ts";
 import type { TrackKind } from "../../definition/track.ts";
 import type { ByValue } from "../../shared/by-value.ts";
 
-// undefined は「条件なし」を表すので比べる値に含めない
-export type Match = Exclude<ByValue, undefined>;
+// 条件を付けないことを表す。比べる値と区別するため Match には含めない
+export const NO_CONDITION = undefined;
+export type NO_CONDITION = typeof NO_CONDITION;
+export type Match = Exclude<ByValue, NO_CONDITION>;
 
 export type WhenDescription =
   | { readonly kind: "always" }

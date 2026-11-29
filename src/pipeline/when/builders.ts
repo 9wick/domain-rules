@@ -6,6 +6,7 @@ import {
   type AnyWhen,
   type CombinedKinds,
   type CombinedNeed,
+  NO_CONDITION,
   type Match,
   type When,
 } from "./when.ts";
@@ -18,15 +19,15 @@ type ComparedFields<F extends string> = { readonly [P in F]: ByValue };
 type Changed<F extends string> = { readonly pre: ComparedFields<F> | null; readonly next: ComparedFields<F> };
 
 const fieldOf = <F extends string>(o: ComparedFields<F>, field: F): ByValue => o[field];
-const matches = (m: Match | undefined, v: unknown) => m === undefined || Object.is(m, v);
+const matches = (m: Match | NO_CONDITION, v: unknown) => m === NO_CONDITION || Object.is(m, v);
 
 export const changed = <const F extends string>(
   field: F,
-  values: { readonly pre?: Match | undefined; readonly next?: Match | undefined } = {},
+  values: { readonly pre?: Match | NO_CONDITION; readonly next?: Match | NO_CONDITION } = {},
 ): When<"save", Changed<F>> =>
   whenOf({ kind: "changed", field, ...values }, (s: Changed<F>) => {
     const after = fieldOf(s.next, field);
-    if (s.pre === null) return values.pre === undefined && matches(values.next, after);
+    if (s.pre === null) return values.pre === NO_CONDITION && matches(values.next, after);
     const before = fieldOf(s.pre, field);
     return !Object.is(before, after) && matches(values.pre, before) && matches(values.next, after);
   });

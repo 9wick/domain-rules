@@ -2,6 +2,7 @@ import * as Result from "../shared/result.ts";
 import type { Track, TrackKind } from "../definition/track.ts";
 import type { NoPorts } from "../port/port.ts";
 import type { ByValueKeys } from "../shared/by-value.ts";
+import { OMITTED } from "../shared/omitted.ts";
 import { rule, type Rule } from "./rule.ts";
 import { changed, onCreate } from "./when/builders.ts";
 import { always } from "./when/step.ts";
@@ -58,7 +59,7 @@ export function immutable<T extends string, S extends SaveTrackState>(
 
 type NextOf<S> = S extends { readonly next: infer X } ? X : never;
 type PreOf<S> = S extends { readonly pre: infer X } ? Exclude<X, null> : never;
-type Filled<S, F extends keyof NextOf<S>> = Exclude<NextOf<S>[F], undefined>;
+type Filled<S, F extends keyof NextOf<S>> = Exclude<NextOf<S>[F], OMITTED>;
 
 // 既定値を書ける項目。value で省略できて、永続化の型では必ずある項目に限る。
 // 更新では既存の値がその項目を必ず持つので、作成時だけ値を入れても、後ろの rule は値がある型で受け取れる
@@ -113,7 +114,7 @@ const defaultFieldsRule = <T extends string, S extends SaveTrackState, const I e
   const filled = (s: S) =>
     Object.fromEntries(
       Object.entries(spec)
-        .filter(([f]) => valueOf(s.next, f) === undefined)
+        .filter(([f]) => valueOf(s.next, f) === OMITTED)
         .map(([f, d]) => [f, typeof d === "function" ? d(s) : d]),
     );
   return rule(track, {
