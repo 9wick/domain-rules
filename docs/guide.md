@@ -846,6 +846,36 @@ export const articleRepository = {
 };
 ```
 
+### 変更履歴を残す
+
+ライブラリは変更履歴を記録しません。保存はどのユースケースからでもリポジトリの `save` を通るので、`save` の中で本体と同じトランザクションに履歴を書けば、変更を漏れなく記録できます。「誰が何をどう変えたか」は `open()` で取り出せる `pre` / `next` / `actor` で分かります。操作の意図や接続元の IP などはライブラリが知らないので、ユースケース層でリポジトリに渡します。
+
+```ts
+type ChangeContext = { readonly intent: string; readonly ip: string; readonly at: number };
+
+export const articleRepository = {
+  save: async (tx: Tx, p: Persistable<typeof article, "create" | "update">, ctx: ChangeContext) => {
+    const { pre, next, actor } = open(p);
+    if (pre === null) await tx.article.insert(next);
+    else await tx.article.update(next.id, next);
+    await tx.articleHistory.insert({ articleId: next.id, actorId: actor.id, before: pre, after: next, ...ctx });
+  },
+};
+
+export const publishArticle = async (id: ArticleId, actor: AppActor, req: { readonly ip: string }) => {
+  const r = await domain.article.update({ input: { id, status: "PUBLISHED" }, actor });
+  if (Result.isFailure(r)) return r;
+  await db.transaction((tx) =>
+    articleRepository.save(tx, r.value.persistable, { intent: "PUBLISH", ip: req.ip, at: Date.now() }),
+  );
+  return Result.succeed();
+};
+```
+
+- `ChangeContext` を `save` の必須の引数にすると、意図や IP を渡し忘れた呼び出しが型エラーになります。履歴を書かずに保存する道がなくなります。
+- 同じ `update` でも「公開」と「下書きに戻す」のように意図を分けたいときは、[API ごとに受け付ける項目を絞る](#api-ごとに受け付ける項目を絞る) のようにユースケースの関数を分け、それぞれが自分の `intent` を渡します。
+- `emit` のイベントは、`when` に合ったときだけ発行されます。そのため、イベントだけでは記録されない変更が出ます。すべての変更を残すには、ここでのようにリポジトリで書きます。
+
 ### 並行実行でも一意性などを守る（TOCTOU）
 
 `uniqueSlugInBlog` のようなルールは検証の時点の DB を見るので、検証から保存までの間に別のリクエストが同じ slug を保存すると、両方とも通ります。ルールは分かりやすい失敗を早く返すために残し、最後の守りは DB のユニーク制約に任せます。制約違反は、リポジトリでルールと同じ失敗の値に変えて返すと、呼び出し側の分岐を 1 つにできます。
