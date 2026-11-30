@@ -1,38 +1,47 @@
-# domain-rules
+# Rule-based Domain-Driven Design for TypeScript.
 
-データの作成・更新・削除やアクション実行前のビジネスルールを小さな単位で定義し、必要なデータだけを取得・検証して、「検証済みであること」を TypeScript の型で保証するライブラリです。
+ドメインを、ビジネスルールを中心に実装する。
+domain-rules は、ビジネスルールをユースケースから独立して定義し、その適用を型によって保証するTypeScriptライブラリです。
 
-より実践的な定義例は [test/blog/domain.ts](test/blog/domain.ts) にあり、型検査とテストで動作を確認しています。
+- ビジネスルールはモデル単位で定義する
+- ルール自身が必要な情報を取得する
+- 値の導出と状態変化の妥当性をドメインで保証する
+- ルールを通過した値だけを永続化する
 
-## 何ができるか
+## Motivation
 
-- **ルールを小さな単位で宣言できる**: 「いつ適用するか (`when`)」と「何を検証するか (`check`)」を分けて定義し、モデルごとに 1 本の検証パイプライン (`ruleset`) として組み立てます。
-- **検証結果を型に反映できる（型の昇格）**: 前段のルールで確認した値（採番済みの ID や存在確認済みの値など）を状態へマージして型を絞り込み、保存可能な型を満たしているかをコンパイル時に検証します。
-- **外部依存を分離してテストしやすい**: DB 参照などの副作用は `port` として宣言し、起動時に `bind` で実装 (`provider`) を注入します。テストでは `provide.value` で固定値を渡すだけで、リポジトリのモックは不要です。
-- **未検証データの保存を型で防ぐ**: すべてのルールを通過した値だけが `Persistable` などの検証済みラッパーとして返り、`open()` でのみ中身を取り出せます。
-- **通知などのきっかけをドメインに置ける**: 「公開されたら知らせる」のような条件を `emit` で宣言すると、発行されたイベントが検証済みの値と並んで返ります。配送は保存に成功したあとにアプリケーションが行います。
+ビジネスルールの多くは、特定の操作ではなく、モデルの状態や状態変化について定義されます。
 
-## 前提
+例えば、記事管理システムには次のようなルールがあります。
 
-- TypeScript
-- スキーマライブラリ: [Zod](https://zod.dev)（v4）または [Valibot](https://valibot.dev)（v1）
-- [`@praha/byethrow`](https://github.com/praha-inc/byethrow)（成功・失敗を `Result` / `ResultAsync` で表現。`{ type: "Success", value }` / `{ type: "Failure", error }` の形を受け渡すだけなので、バージョンは問いません）
+- 公開済みの記事は承認済みでなければならない
+- 著者とレビュアーは異なる人物でなければならない
+- 公開後の記事のURLは管理者のみ変更できる
+- 記事を公開できるのはレビュアーだけである
 
-## インストール
+これらは、記事の作成・編集・公開といった操作とは独立したドメイン知識です。
+しかし、一般的に使われているDDDは「操作/Action」を中心として実装し、これらのルールを個々のメソッドや関数に組み込むことになります。ルールを共通化したとしても、どの操作でどのルールを適用するかは、操作の実装に委ねられます。
+
+モデルが満たすべきルールを定義することと、モデルに対する操作を定義することは、別の責務として扱えるのではないでしょうか。
+
+domain-rules は、ビジネスルールそのものを実装の単位とします。
+
+モデルに対して、どのような状態が許され、どのような状態変化が許され、どのような値が導出されるべきかを定義します。
+操作は、そのルールのもとで実現されます。
+これが domain-rules の設計思想です。
+
+
+## Installation
 
 ```bash
 pnpm add domain-rules @praha/byethrow
 ```
 
-main の最新は npm の `beta` タグで公開しています（`pnpm add domain-rules@beta`）。
-
-ESM と CommonJS の両方で使えます（`import` は `.mjs` / `.d.mts`、`require` は `.cjs` / `.d.cts` を読み込みます）。
+TypeScript、Zod v4またはValibot v1に対応しています。
 
 ## クイックスタート
 
-全体の流れは **1. 定義（モデル・ポート・ルール・リポジトリ） → 2. 注入（`bind`） → 3. 実行して検証済みの値をリポジトリへ渡す**。`open()` で中身を取り出すのはリポジトリの中だけです。
-
-```ts
+```
 import { Result } from "@praha/byethrow";
 import * as v from "valibot";
 import {
@@ -135,16 +144,162 @@ if (Result.isSuccess(result)) {
 }
 ```
 
-`modelRules` の定義に応じて、`domain.article` には `create` / `update` / `upsert` / `delete` が生成されます。永続化を伴わない操作は `action` / `actionRules`（`decide`）で定義できます。
+## 詳細フロー
 
-## ドキュメント
 
-目的に応じて `docs/` 配下のドキュメントを参照してください。
+### Define rules, not operations
 
-| 知りたいこと               | ドキュメント                                            | 主な内容                                                                                                                                                                                                                                           |
-| -------------------------- | ------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 使い方と実行時の動作仕様   | [利用ガイド (`docs/guide.md`)](docs/guide.md)           | モデル・ルール・`when`・型の昇格・`action`・DI・テストの書き方に加え、実行順序・マージ仕様・失敗の型・`cached` の挙動・`open()`・`plan()` まで実装時に必要なリファレンス、永続化・TOCTOU・一括更新・イベント配送などをライブラリの外で書くサンプル |
-| 設計の意図・構成・スコープ | [設計思想とスコープ (`docs/design.md`)](docs/design.md) | 解決したい課題、ドメイン層・DI層・ユースケース層の責務分割、設計原則、ライブラリに組み込まない仕組み（TOCTOU や複数レコード更新など）と組み込まない理由、先行事例                                                                                  |
+ビジネスルールを独立した単位として定義します。
+
+例えば、投稿を受け付けていないブログでは記事を公開できない、というルールです。
+
+```ts
+const blogAcceptsPosts = rule(article.onSave, {
+  id: "blogAcceptsPosts",
+  description: "投稿を受け付けているブログだけ公開できる",
+  requires: { findBlog },
+  when: changed("status", { next: "PUBLISHED" }),
+
+  check: async ({ next }, { findBlog }) => {
+    const blog = await findBlog(next.blogId);
+
+    if (Result.isFailure(blog)) return blog;
+
+    return blog.value?.acceptsPosts
+      ? Result.succeed()
+      : Result.fail("BLOG_CLOSED");
+  },
+});
+```
+
+ルールは以下の知識を持ちます。
+
+| 要素         | 意味                |
+| ---------- | ----------------- |
+| `when`     | いつ適用するか           |
+| `requires` | 何の情報が必要か          |
+| `check`    | 何が許されるか、どの値になるべきか |
+
+データ取得の実装はPortを通じて外部から注入します。
+
+ルール自身が必要な情報を知り、必要な場合にだけ取得します。
+
+### One model, one ruleset
+
+モデルに関するビジネスルールを一つのルールセットに集約します。
+
+```ts
+const articleRules = modelRules(article)
+  .load(articleLoader)
+  .save(
+    ruleset(memberCanSave)
+      .add(articleDefaults)
+      .add(statusChangesAreAllowed)
+      .add(articleImmutableFields)
+      .add(blogExists)
+      .add(reviewerExists)
+      .add(authorIsNotReviewer)
+      .add(onlyReviewerPublishes)
+      .add(publishedIsApproved)
+      .add(blogAcceptsPosts)
+      .add(articleIdAssigned)
+      .add(articlePublished)
+  );
+```
+
+記事の作成、編集、公開など、異なる操作が同じルールセットを通過します。
+
+操作を追加するたびに既存のビジネスルールを組み立て直す必要はありません。
+
+### Derive values in the domain
+
+ビジネスルールは、値の制約だけではありません。値を決定することもドメインの責務です。
+
+例えば、注文金額は商品、数量、クーポンなどから導出されます。
+
+注文金額をユースケースから直接指定するのではなく、ドメインルールによって決定します。
+
+```ts
+ruleset(calculatePricing)
+  .add(requestedTotalMustMatch)
+```
+
+ユーザーが同意した金額と、システムが計算した金額が一致することも、独立したビジネスルールとして表現できます。
+
+### Make invalid persistence impossible
+
+すべてのルールを通過した値は、`Persistable` として返されます。
+
+```ts
+const articleRepo = {
+  save: async (
+    value: Persistable<typeof article>
+  ) => {
+    const { pre, next, actor } = open(value);
+
+    await db.article.save(next);
+  },
+};
+```
+
+Repositoryが `Persistable` のみを受け取る設計にすることで、未検証の値を誤って保存することを型で防ぎます。
+
+検証することを開発者の注意力に委ねるのではなく、アーキテクチャによって保証します。
+
+## Architecture
+
+ユースケースは何を実現するかを決め、ドメインは何が許されるか、どのような状態になるべきかを決めます。
+
+```
+Usecase
+    │
+    │  Input / Actor
+    ▼
+Domain
+    │
+    ├── Ruleset
+    │     ├── Rule A
+    │     ├── Rule B ── Port ── Infrastructure
+    │     ├── Rule C
+    │     └── Emit Event
+    │
+    ▼
+Persistable + Events
+    │
+    ▼
+Usecase
+    ├── Repository
+    └── Effects
+```
+
+| Layer          | Responsibility               |
+| -------------- | ---------------------------- |
+| Usecase        | 操作の意図、トランザクション、永続化、Effectの実行 |
+| Domain         | 必要な情報の取得、値の導出、ルールの適用、イベントの生成 |
+| Infrastructure | Portの実装、データアクセス、外部システムとの接続   |
+
+## Design philosophy
+
+domain-rules は、DDDにおけるドメイン知識のカプセル化を、ルールを中心に実現するアプローチです。
+
+|        | 操作中心のDDD   | Rule-Centric DDD |
+| ------ | ---------- | ---------------- |
+| 実装の中心  | ドメイン操作     | ビジネスルール          |
+| ルールの適用 | 操作ごとに組み立てる | モデル単位で保証する       |
+| 情報の取得  | 主にユースケース   | ルール自身            |
+| 状態の保証  | ドメイン操作の結果  | ルールセットの通過        |
+
+domain-rules は、操作単位の処理の見通しやドメイン関数の純粋性よりも、ビジネス知識の凝集度とルール適用の一貫性を重視します。
+
+すべてのドメイン操作を置き換える必要はありません。純粋なドメイン関数や既存のDDDの実装パターンと組み合わせることもできます。
+
+
+
+## Documentation
+
+- [利用ガイド](docs/guide.md)
+- [設計思想とスコープ](docs/design.md)
+- [実践的なドメイン定義例](test/blog/domain.ts)
 
 ## License
 
