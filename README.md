@@ -30,7 +30,6 @@ domain-rules は、ビジネスルールそのものを実装の単位としま�
 操作は、そのルールのもとで実現されます。
 これが domain-rules の設計思想です。
 
-
 ## Installation
 
 ```bash
@@ -41,111 +40,63 @@ TypeScript、Zod v4またはValibot v1に対応しています。
 
 ## クイックスタート
 
-```
+記事を作成する前に「タイトルが空でないこと」を確かめ、ID を採番してから保存する例です。
+
+```ts
 import { Result } from "@praha/byethrow";
 import * as v from "valibot";
-import {
-  always,
-  bind,
-  changed,
-  clock,
-  domainDefinitionKit,
-  modelRules,
-  open,
-  port,
-  provide,
-  rule,
-  ruleset,
-  type Persistable,
-  type Persisted,
-} from "domain-rules";
+import { always, bind, clock, domainDefinitionKit, modelRules, open, port, provide, rule, ruleset } from "domain-rules";
 
-// 1. モデル・ポート・ルールを定義する（ドメイン層）
-// actor の型はここで1回だけ決める。rule の check はこの型の actor を受け取る
-const { model } = domainDefinitionKit<{ actor: { readonly id: string } }>();
-
-// key はモデルを特定する項目、value はモデルが持つ項目。update では value を変える項目だけ渡せる
-const articleKey = v.object({ id: v.optional(v.string()) });
-const articleValue = v.object({
-  title: v.pipe(v.string(), v.minLength(1)),
-  status: v.picklist(["DRAFT", "PUBLISHED"]),
-});
+// 1. モデル・ポート・ルールを定義する
+const { model } = domainDefinitionKit<{ actor: { id: string } }>();
 
 const article = model({
   name: "article",
   schema: {
-    key: articleKey,
-    value: articleValue,
-    persisted: v.object({ ...articleValue.entries, id: v.string() }),
+    key: v.object({ id: v.optional(v.string()) }), // 作成時はまだ id がない
+    value: v.object({ title: v.string() }),
+    persisted: v.object({ id: v.string(), title: v.string() }), // 保存するときは id が必須
   },
 });
 
-const findArticleById = port("findArticleById").of<(id: string) => Persisted<typeof article> | null, never>();
 const newArticleId = port("newArticleId").of<() => string, never>();
 
-const publishRequiresLongTitle = rule(article.onSave, {
-  id: "publishRequiresLongTitle",
-  description: "公開時はタイトルが5文字以上",
-  when: changed("status", { next: "PUBLISHED" }),
-  check: ({ next }) => (next.title.length >= 5 ? Result.succeed() : Result.fail("TITLE_TOO_SHORT")),
+const titleRequired = rule(article.onSave, {
+  id: "titleRequired",
+  description: "タイトルは空にできない",
+  when: always,
+  check: ({ next }) => (next.title.length > 0 ? Result.succeed() : Result.fail("TITLE_EMPTY")),
 });
 
-const assignArticleId = rule(article.onSave, {
-  id: "assignArticleId",
-  description: "ID を確定する",
+const assignId = rule(article.onSave, {
+  id: "assignId",
+  description: "ID を採番する",
   requires: { newArticleId },
   when: always,
-  check: async ({ pre }, { newArticleId }) => {
-    if (pre !== null) return Result.succeed({ next: { id: pre.id } });
+  check: async (_, { newArticleId }) => {
     const id = await newArticleId();
-    return Result.isFailure(id) ? id : Result.succeed({ next: { id: id.value } });
+    return Result.isFailure(id) ? id : Result.succeed({ next: { id: id.value } }); // next.id が string になる
   },
 });
 
-const articleRules = modelRules(article)
-  .load({
-    requires: { findArticleById },
-    // 既存の値の取り方と、見つからないときの失敗は利用者が決める
-    fetch: async ({ input }, { findArticleById }) => {
-      const found = await findArticleById(input.id);
-      if (Result.isFailure(found)) return found;
-      return found.value ? Result.succeed(found.value) : Result.fail("ARTICLE_NOT_FOUND");
-    },
-  })
-  .save(ruleset(publishRequiresLongTitle).add(assignArticleId));
+// assignId を外すと next が persisted の型を満たさず、ここでコンパイルエラーになる
+const articleRules = modelRules(article).save(ruleset(titleRequired).add(assignId));
 
-// リポジトリ（永続化層）は検証済みの値（Persistable）だけを受け取り、中で封を開けて保存する
-const articleRepo = {
-  findById: async (id: string) => Result.succeed(await db.article.findById(id)),
-  save: async (p: Persistable<typeof article, "create" | "update">) => {
-    const { next } = open(p); // next は Persisted<typeof article> 型
-    await db.article.save(next);
-  },
-};
-
-// 2. provider を注入して呼び出し可能な API を組み立てる（起動時 / DI）
+// 2. ポートの実装を注入する
 const domain = bind([articleRules], {
-  providers: [
-    provide(findArticleById, (id) => articleRepo.findById(id)),
-    provide(newArticleId, () => Result.succeed(crypto.randomUUID())),
-    provide(clock, () => Date.now()),
-  ],
+  providers: [provide(newArticleId, () => Result.succeed(crypto.randomUUID())), provide(clock, () => Date.now())],
 });
 
-// 3. 実行し、検証済みの値を封をしたままリポジトリへ渡す（Usecase）
-const result = await domain.article.create({
-  input: { title: "Hello domain-rules", status: "DRAFT" },
-  actor: { id: "usr_1" },
-});
+// 3. 実行する
+const result = await domain.article.create({ input: { title: "Hello" }, actor: { id: "usr_1" } });
 
 if (Result.isSuccess(result)) {
-  // 封を開けずにそのままリポジトリへ渡す。並んで返る result.value.events は emit が発行したイベント
-  await articleRepo.save(result.value.persistable);
+  const { next } = open(result.value.persistable); // { id: string; title: string }
+  await db.article.insert(next);
 }
 ```
 
 ## 詳細フロー
-
 
 ### Define rules, not operations
 
@@ -165,19 +116,17 @@ const blogAcceptsPosts = rule(article.onSave, {
 
     if (Result.isFailure(blog)) return blog;
 
-    return blog.value?.acceptsPosts
-      ? Result.succeed()
-      : Result.fail("BLOG_CLOSED");
+    return blog.value?.acceptsPosts ? Result.succeed() : Result.fail("BLOG_CLOSED");
   },
 });
 ```
 
 ルールは以下の知識を持ちます。
 
-| 要素         | 意味                |
-| ---------- | ----------------- |
-| `when`     | いつ適用するか           |
-| `requires` | 何の情報が必要か          |
+| 要素       | 意味                               |
+| ---------- | ---------------------------------- |
+| `when`     | いつ適用するか                     |
+| `requires` | 何の情報が必要か                   |
 | `check`    | 何が許されるか、どの値になるべきか |
 
 データ取得の実装はPortを通じて外部から注入します。
@@ -203,7 +152,7 @@ const articleRules = modelRules(article)
       .add(publishedIsApproved)
       .add(blogAcceptsPosts)
       .add(articleIdAssigned)
-      .add(articlePublished)
+      .add(articlePublished),
   );
 ```
 
@@ -220,8 +169,7 @@ const articleRules = modelRules(article)
 注文金額をユースケースから直接指定するのではなく、ドメインルールによって決定します。
 
 ```ts
-ruleset(calculatePricing)
-  .add(requestedTotalMustMatch)
+ruleset(calculatePricing).add(requestedTotalMustMatch);
 ```
 
 ユーザーが同意した金額と、システムが計算した金額が一致することも、独立したビジネスルールとして表現できます。
@@ -232,9 +180,7 @@ ruleset(calculatePricing)
 
 ```ts
 const articleRepo = {
-  save: async (
-    value: Persistable<typeof article>
-  ) => {
+  save: async (value: Persistable<typeof article>) => {
     const { pre, next, actor } = open(value);
 
     await db.article.save(next);
@@ -272,28 +218,26 @@ Usecase
     └── Effects
 ```
 
-| Layer          | Responsibility               |
-| -------------- | ---------------------------- |
-| Usecase        | 操作の意図、トランザクション、永続化、Effectの実行 |
+| Layer          | Responsibility                                           |
+| -------------- | -------------------------------------------------------- |
+| Usecase        | 操作の意図、トランザクション、永続化、Effectの実行       |
 | Domain         | 必要な情報の取得、値の導出、ルールの適用、イベントの生成 |
-| Infrastructure | Portの実装、データアクセス、外部システムとの接続   |
+| Infrastructure | Portの実装、データアクセス、外部システムとの接続         |
 
 ## Design philosophy
 
 domain-rules は、DDDにおけるドメイン知識のカプセル化を、ルールを中心に実現するアプローチです。
 
-|        | 操作中心のDDD   | Rule-Centric DDD |
-| ------ | ---------- | ---------------- |
-| 実装の中心  | ドメイン操作     | ビジネスルール          |
-| ルールの適用 | 操作ごとに組み立てる | モデル単位で保証する       |
-| 情報の取得  | 主にユースケース   | ルール自身            |
-| 状態の保証  | ドメイン操作の結果  | ルールセットの通過        |
+|              | 操作中心のDDD        | Rule-Centric DDD     |
+| ------------ | -------------------- | -------------------- |
+| 実装の中心   | ドメイン操作         | ビジネスルール       |
+| ルールの適用 | 操作ごとに組み立てる | モデル単位で保証する |
+| 情報の取得   | 主にユースケース     | ルール自身           |
+| 状態の保証   | ドメイン操作の結果   | ルールセットの通過   |
 
 domain-rules は、操作単位の処理の見通しやドメイン関数の純粋性よりも、ビジネス知識の凝集度とルール適用の一貫性を重視します。
 
 すべてのドメイン操作を置き換える必要はありません。純粋なドメイン関数や既存のDDDの実装パターンと組み合わせることもできます。
-
-
 
 ## Documentation
 
