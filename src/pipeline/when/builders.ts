@@ -25,12 +25,12 @@ type Conditions = Intended<{ readonly pre: Match; readonly next: Match }, NO_CON
 export const NO_CONDITIONS = { pre: NO_CONDITION, next: NO_CONDITION } as const satisfies Conditions;
 // NO_CONDITION が undefined のあいだは、条件をまとめて省ける
 type ConditionsArg = undefined extends NO_CONDITION ? [values?: Conditions] : [values: Conditions];
+// 省けるかどうかは NO_CONDITION の型で変わるので、どちらの型でも同じ書き方で読む
+const conditionsOf = (args: readonly (Conditions | undefined)[]): Conditions => args[0] ?? NO_CONDITIONS;
 
-export const changed = <const F extends string>(
-  field: F,
-  ...[values = NO_CONDITIONS]: ConditionsArg
-): When<"save", Changed<F>> =>
-  whenOf(
+export const changed = <const F extends string>(field: F, ...args: ConditionsArg): When<"save", Changed<F>> => {
+  const values = conditionsOf(args);
+  return whenOf(
     {
       kind: "changed",
       field,
@@ -44,6 +44,7 @@ export const changed = <const F extends string>(
       return !Object.is(before, after) && matches(values.pre, before) && matches(values.next, after);
     },
   );
+};
 
 // 値が変わったかではなく、呼び出し時にその項目を指定したかを見る。null を指定したときも当たる。
 // input は項目がすべて省略可能で項目名を確かめられないので、保存なら next、削除なら pre に項目があることを求めて、model にない項目名を型エラーにする
