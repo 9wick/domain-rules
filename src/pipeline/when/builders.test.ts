@@ -1,5 +1,6 @@
 import { describe as group, expect, test } from "vite-plus/test";
-import { actor, and, changed, describe, given, next, not, onCreate, or, pre } from "./builders.ts";
+import { actor, and, changed, describe, given, next, not, NO_CONDITIONS, onCreate, or, pre } from "./builders.ts";
+import { NO_CONDITION } from "../../shared/undefined-meanings.ts";
 import { always } from "./step.ts";
 
 type S = { pre: { status: string } | null; next: { status: string }; actor: { role: string } };
@@ -13,7 +14,7 @@ group("changed", () => {
   const cases: [string, (s: S) => boolean, [string | null, string, boolean][]][] = [
     [
       "項目だけ",
-      changed("status"),
+      changed("status", NO_CONDITIONS),
       [
         [null, "DRAFT", true],
         ["DRAFT", "DRAFT", false],
@@ -22,7 +23,7 @@ group("changed", () => {
     ],
     [
       "pre だけ",
-      changed("status", { pre: "DRAFT" }),
+      changed("status", { pre: "DRAFT", next: NO_CONDITION }),
       [
         [null, "DRAFT", false],
         ["DRAFT", "PUBLISHED", true],
@@ -32,7 +33,7 @@ group("changed", () => {
     ],
     [
       "next だけ",
-      changed("status", { next: "PUBLISHED" }),
+      changed("status", { pre: NO_CONDITION, next: "PUBLISHED" }),
       [
         [null, "PUBLISHED", true],
         [null, "DRAFT", false],
@@ -51,8 +52,8 @@ group("changed", () => {
       ],
     ],
     [
-      "undefined は条件なし",
-      changed("status", { pre: undefined, next: undefined }),
+      "NO_CONDITION は条件なし",
+      changed("status", { pre: NO_CONDITION, next: NO_CONDITION }),
       [
         [null, "DRAFT", true],
         ["DRAFT", "PUBLISHED", true],
@@ -88,7 +89,7 @@ group("given", () => {
 
   test("同じ値を指定したとき、changed は偽で given は真", () => {
     const s = updated("DRAFT", { status: "DRAFT" });
-    expect([changed("status")(s), given("status")(s)]).toEqual([false, true]);
+    expect([changed("status", NO_CONDITIONS)(s), given("status")(s)]).toEqual([false, true]);
   });
 
   test("説明は指定を見る項目を持つ", () => {
@@ -113,8 +114,8 @@ group("ほかの when", () => {
       state(null, "DRAFT"),
       true,
     ],
-    ["and", and(not(onCreate), changed("status")), state("DRAFT", "PUBLISHED"), true],
-    ["and はすべてを要求する", and(not(onCreate), changed("status")), state(null, "PUBLISHED"), false],
+    ["and", and(not(onCreate), changed("status", NO_CONDITIONS)), state("DRAFT", "PUBLISHED"), true],
+    ["and はすべてを要求する", and(not(onCreate), changed("status", NO_CONDITIONS)), state(null, "PUBLISHED"), false],
     ["or", or(onCreate, next(isDraft)), state("PUBLISHED", "DRAFT"), true],
     ["or はどれも偽なら偽", or(onCreate, next(isDraft)), state("DRAFT", "PUBLISHED"), false],
     ["手書きの関数", describe("下書きのまま", (s: S) => s.next.status === "DRAFT"), state("DRAFT", "DRAFT"), true],
@@ -124,7 +125,7 @@ group("ほかの when", () => {
   });
 
   test("組み合わせた when の説明は、組み合わせた形を保つ", () => {
-    expect(and(not(onCreate), changed("status", { pre: "DRAFT" })).description).toEqual({
+    expect(and(not(onCreate), changed("status", { pre: "DRAFT", next: NO_CONDITION })).description).toEqual({
       kind: "and",
       conditions: [
         { kind: "not", condition: { kind: "onCreate" } },

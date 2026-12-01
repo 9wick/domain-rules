@@ -1,7 +1,7 @@
 import { Result } from "@praha/byethrow";
 import * as v from "valibot";
 import { describe, expectTypeOf, test } from "vite-plus/test";
-import { bind, open, type DomainEvent, type Persistable } from "../src/index.ts";
+import { bind, NO_UPDATE, open, USE_DEFAULT, type DomainEvent, type Persistable } from "../src/index.ts";
 import {
   UserIdSchema,
   article,
@@ -22,7 +22,16 @@ declare const domain: ReturnType<typeof bind<readonly [typeof articleRules, type
 describe("型", () => {
   test("束ねたメソッドの返り値は、昇格した型を持つ封をした値", async () => {
     const r = await domain.article.update({
-      input: { id: "art_1", status: "PUBLISHED" },
+      input: {
+        id: "art_1",
+        status: "PUBLISHED",
+        blogId: NO_UPDATE,
+        authorId: NO_UPDATE,
+        reviewerId: NO_UPDATE,
+        slug: NO_UPDATE,
+        publishAt: NO_UPDATE,
+        approvedAt: NO_UPDATE,
+      },
       actor: { id: v.parse(UserIdSchema, "usr_1"), role: "MEMBER" },
     });
     if (Result.isFailure(r)) {
@@ -59,7 +68,15 @@ describe("型", () => {
 
   test("rule の失敗の値に、check の失敗と port の失敗が入る", async () => {
     const r = await domain.article.create({
-      input: { blogId: "blg_1", authorId: "usr_1", reviewerId: "usr_2", slug: "s", publishAt: 1 },
+      input: {
+        blogId: "blg_1",
+        authorId: "usr_1",
+        reviewerId: "usr_2",
+        slug: "s",
+        publishAt: 1,
+        status: USE_DEFAULT,
+        approvedAt: USE_DEFAULT,
+      },
       actor: { id: v.parse(UserIdSchema, "usr_1"), role: "MEMBER" },
     });
     if (Result.isFailure(r) && r.error.step === "reviewerExists") {

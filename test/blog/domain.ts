@@ -12,6 +12,8 @@ import {
   immutable,
   modelRules,
   next,
+  NO_CONDITION,
+  NO_CONDITIONS,
   not,
   onCreate,
   port,
@@ -116,7 +118,7 @@ export const uniqueSlugInBlog = rule(article.onSave, {
   id: "uniqueSlug",
   description: "slug はブログ内で一意",
   requires: { findArticlesInBlog },
-  when: changed("slug"),
+  when: changed("slug", NO_CONDITIONS),
   check: async (s, { findArticlesInBlog }) => {
     const articles = await findArticlesInBlog(s.next.blogId);
     if (Result.isFailure(articles)) return articles;
@@ -129,7 +131,7 @@ export const uniqueSlugInBlog = rule(article.onSave, {
 export const publishAtInFuture = rule(article.onSave, {
   id: "publishAtInFuture",
   description: "公開日時は未来",
-  when: changed("publishAt"),
+  when: changed("publishAt", NO_CONDITIONS),
   check: (s) => (s.next.publishAt > s.now ? Result.succeed() : Result.fail("PUBLISH_AT_IN_PAST")),
 });
 
@@ -143,14 +145,14 @@ export const onlyReviewerPublishes = rule(savedWithDefaults, {
 export const onlyAuthorChangesReviewer = rule(article.onSave, {
   id: "reviewerChangeByAuthor",
   description: "作成後にレビュアーを変えられるのは著者だけ",
-  when: and(not(onCreate), changed("reviewerId")),
+  when: and(not(onCreate), changed("reviewerId", NO_CONDITIONS)),
   check: (s) => (s.actor.id === s.pre?.authorId ? Result.succeed() : Result.fail("NOT_AUTHOR")),
 });
 
 export const slugLockedAfterPublish = rule(article.onSave, {
   id: "slugChangeAfterPublishByAdmin",
   description: "公開後の slug を変えられるのは管理者だけ",
-  when: and(changed("slug"), pre(isPublished), not(actor(isAdmin))),
+  when: and(changed("slug", NO_CONDITIONS), pre(isPublished), not(actor(isAdmin))),
   check: () => Result.fail("SLUG_LOCKED"),
 });
 
@@ -170,7 +172,7 @@ const allowedStatusChanges: Record<ArticleStatus, readonly ArticleStatus[]> = {
 export const statusChangesAreAllowed = rule(savedWithDefaults, {
   id: "allowedStatusTransition",
   description: "status は許可された変化だけ",
-  when: changed("status"),
+  when: changed("status", NO_CONDITIONS),
   check: (s) => {
     const allowed = s.pre === null ? ["DRAFT"] : allowedStatusChanges[s.pre.status];
     return allowed.includes(s.next.status) ? Result.succeed() : Result.fail("STATUS_CHANGE_NOT_ALLOWED");
@@ -221,7 +223,7 @@ export const blogAcceptsPosts = rule(article.onSave.assuming<Defaulted & { next:
   id: "blogAcceptsPosts",
   description: "投稿を受け付けているブログ",
   requires: { findBlog },
-  when: changed("status", { next: "PUBLISHED" }),
+  when: changed("status", { pre: NO_CONDITION, next: "PUBLISHED" }),
   check: async ({ next }, { findBlog }) => {
     const blog = await findBlog(next.blogId);
     if (Result.isFailure(blog)) return blog;

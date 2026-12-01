@@ -11,6 +11,7 @@ import { port } from "../port/port.ts";
 import { modelRules, type ModelRules } from "./model-rules.ts";
 import { Context } from "../port/provider.ts";
 import { invocationOf } from "../port/invocation.ts";
+import { NO_UPDATE } from "../shared/undefined-meanings.ts";
 
 type Operator = { readonly name: string };
 
@@ -44,7 +45,7 @@ test("メソッドの actor は domain の actor の型で、線路が昇格さ�
     .save(ruleset(promote).add(assignId))
     .resolveIn({ invocation: () => invocationOf(new Context([]), 0) });
   expectTypeOf(update).parameter(0).toHaveProperty("actor").toEqualTypeOf<Operator>();
-  const r = await update({ input: { id: "i1" }, actor: { name: "op" } });
+  const r = await update({ input: { id: "i1", n: NO_UPDATE }, actor: { name: "op" } });
   if (Result.isSuccess(r)) {
     expectTypeOf(open(r.value.persistable).actor).not.toBeNever();
     expectTypeOf(open(r.value.persistable).actor).toExtend<Operator & { readonly member: true }>();
@@ -96,7 +97,7 @@ test("fetch は検証した key と、domain の actor を受け取る。key の
   // @ts-expect-error tenantId は key なので、update でも省略できない
   void update({ input: { id: "r1", n: 1 }, actor: { name: "op" } });
   // value は変える項目だけを渡せる
-  void update({ input: { id: "r1", tenantId: "t1" }, actor: { name: "op" } });
+  void update({ input: { id: "r1", tenantId: "t1", n: NO_UPDATE }, actor: { name: "op" } });
   // @ts-expect-error delete も key で対象を決める
   void remove({ input: { id: "r1" }, actor: { name: "op" } });
   // @ts-expect-error delete は value を受け取らない
@@ -107,7 +108,7 @@ test("load の失敗は、fetch が返した失敗を load の失敗として持
   const { update } = loaded()
     .save(save)
     .resolveIn({ invocation: () => invocationOf(new Context([]), 0) });
-  const r = await update({ input: { id: "i1" }, actor: { name: "op" } });
+  const r = await update({ input: { id: "i1", n: NO_UPDATE }, actor: { name: "op" } });
   if (Result.isFailure(r) && r.error.step === "load") expectTypeOf(r.error.error).toEqualTypeOf<"MISSING">();
 });
 
