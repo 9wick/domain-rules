@@ -109,7 +109,7 @@ const blogAcceptsPosts = rule(article.onSave, {
   id: "blogAcceptsPosts",
   description: "投稿を受け付けているブログだけ公開できる",
   requires: { findBlog },
-  when: changed("status", { next: "PUBLISHED" }),
+  when: changed("status", { pre: NO_CONDITION, next: "PUBLISHED" }),
 
   check: async ({ next }, { findBlog }) => {
     const blog = await findBlog(next.blogId);
@@ -159,6 +159,16 @@ const articleRules = modelRules(article)
 記事の作成、編集、公開など、異なる操作が同じルールセットを通過します。
 
 操作を追加するたびに既存のビジネスルールを組み立て直す必要はありません。
+
+それでも、メソッドが返しうる失敗の型は呼び出しごとに絞られます。更新では変えない項目を `NO_UPDATE` と書くので、その項目の変化を条件にしたルール（`immutable` など）の失敗は、公開の呼び出しの型に現れません。
+
+```ts
+const r = await domain.article.update({
+  input: { ...articleUnchanged, id, status: "PUBLISHED" }, // articleUnchanged はすべての項目を NO_UPDATE にした値
+  actor,
+});
+// r.error.step に "immutable" は入らない
+```
 
 ### Derive values in the domain
 
