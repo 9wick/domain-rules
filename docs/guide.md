@@ -55,7 +55,7 @@ export const ArticleStatusSchema = v.picklist(["DRAFT", "PUBLISHED", "ARCHIVED"]
 const articleKey = v.object({ id: v.optional(ArticleIdSchema) });
 const articleValue = v.object({
   blogId: BlogIdSchema,
-  status: v.optional(ArticleStatusSchema), // 省略したときの値はルールで入れる
+  status: v.optional(ArticleStatusSchema), // 作成時に USE_DEFAULT と書いたときの値はルールで入れる
   authorId: UserIdSchema,
   reviewerId: UserIdSchema,
   slug: v.pipe(v.string(), v.minLength(1)),
@@ -92,7 +92,7 @@ export type ExistingArticle = Omit<Article, "id"> & { id: ArticleIdExisted }; //
   - それでも value スキーマで変換する場合、更新では既存の値から引き継いだ変換後の値もこのスキーマに通ることに注意してください。`update` を作るモデル（`.load()` の後に `.save()` を書くモデル）では、スキーマが変換後の値もそのまま受け付けないと `.save()` が型エラーになります。型が変わらない変換（`trim` など）は、変換後の値にもう一度かけても同じ値になるものにしてください。
 - **`schema.persisted`**: 永続化時の型を決めるためのスキーマです。key と value より強い型（存在確認済み Brand 型など）を持たせられます。ライブラリはこのスキーマで実行時の検証を行いません（未確認の入力に Brand が付くのを防ぐため）。保存パイプラインの終端で `next` がこの型になっていることをコンパイル時に検査します。
 - **検証の順番**: 各操作で key と value がどこで検証され、`persisted` の型になるまでの流れは [入力が永続化の型になるまで](#入力が永続化の型になるまで) を参照してください。
-- **既定値**: key と value の `v.optional` には既定値を書けません（`model` が型エラーになります）。作成時に省略したときの値は、[`defaultFields`](#組み込みヘルパー-immutable--defaultfields--alwaysallow) で入れます。
+- **既定値**: key と value の `v.optional` には既定値を書けません（`model` が型エラーになります）。作成時に `USE_DEFAULT` と書いた項目の値は、[`defaultFields`](#組み込みヘルパー-immutable--defaultfields--alwaysallow) で入れます。
 - **`id` の扱い**: `model` 自身は `id` の取得や採番を行いません。既存レコードの取得は `modelRules(...).load({ requires, fetch })` に書き、新規 ID の採番も他のフィールドと同様にルールで型を昇格させます。
 
 ---
@@ -248,7 +248,7 @@ export const articleImmutableFields = immutable(article.onSave, ["blogId", "auth
 export const slugIsFixed = immutable(article.onSave, ["slug"], { id: "slugIsFixed" });
 ```
 
-`defaultFields` は、作成時に省略した項目に既定値を入れます。値は固定値か、状態 `s`（`pre` / `next` / `input` / `actor` / `now`）から値を作る関数で書きます。
+`defaultFields` は、作成時に `USE_DEFAULT` と書いた項目に既定値を入れます。値は固定値か、状態 `s`（`pre` / `next` / `input` / `actor` / `now`）から値を作る関数で書きます。
 
 ```ts
 import { defaultFields } from "domain-rules";
@@ -260,7 +260,7 @@ export const articleDefaults = defaultFields(article.onSave, {
 });
 ```
 
-- 値を入れるのは、作成時に `next` の項目が `undefined` のときだけです。`null` を指定した項目は上書きしません。更新では既存の値を引き継ぐので、何もしません。
+- 値を入れるのは、作成時に `next` の項目が `undefined` のとき（`USE_DEFAULT` と書いた項目は `next` に入りません）だけです。`null` を指定した項目は上書きしません。更新では既存の値を引き継ぐので、何もしません。
 - 既定値を書けるのは、value で省略できて、`schema.persisted` では必ずある項目だけです。それ以外の項目を書くと型エラーになります。省略できない項目には既定値が使われません。永続化の型でも省略できる項目は、更新後に値がある型にできません。key の項目（`id` など）は、採番のような port を使うルールで入れます。
 - 既定値の網羅は強制しません。省略できる項目に誰も値を入れなければ、保存パイプラインの終端の `persisted` の型検査で型エラーになります。
 - `when` は `always` です。通ったあとのルールは、指定した項目に値がある型で受け取れます。失敗はしません。
@@ -303,8 +303,8 @@ export const statusChangesAreAllowed = rule(savedWithDefaults, { ... });
 | 常に適用する                                                      | `always`                                                                              | すべて               |
 | 新規作成時のみ                                                    | `onCreate`                                                                            | `onSave`             |
 | フィールドが変化したとき（新規作成時も含む）                      | `changed("slug")`                                                                     | `onSave`             |
-| 指定値から別の値へ変化したとき（新規作成時は除外）                | `changed("status", { pre: "DRAFT" })`                                                 | `onSave`             |
-| 指定値へ変化したとき（新規作成時にその値で始まる場合も含む）      | `changed("status", { next: "PUBLISHED" })`                                            | `onSave`             |
+| 指定値から別の値へ変化したとき（新規作成時は除外）                | `changed("status", { pre: "DRAFT", next: NO_CONDITION })`                             | `onSave`             |
+| 指定値へ変化したとき（新規作成時にその値で始まる場合も含む）      | `changed("status", { pre: NO_CONDITION, next: "PUBLISHED" })`                         | `onSave`             |
 | 指定値から指定値へ変化したとき                                    | `changed("status", { pre: "DRAFT", next: "PUBLISHED" })`                              | `onSave`             |
 | 呼び出し時にフィールドを指定したとき（値が同じでも、`null` でも） | `given("serial")`                                                                     | `onSave`, `onDelete` |
 | 変更後の値が述語を満たすとき                                      | `next(isPublished)`                                                                   | `onSave`             |
@@ -314,7 +314,9 @@ export const statusChangesAreAllowed = rule(savedWithDefaults, { ... });
 | カスタム条件関数                                                  | `(s) => boolean`                                                                      | すべて               |
 
 - 使えないフェーズや存在しないフィールド名を指定すると、コンパイルエラーになります。
-- `changed` は値の変化を、`given` は「その項目を指定した」という呼び出し側の意思を見ます。既存値と同じ値を指定したとき、`changed` は偽、`given` は真です。「未設定のときだけ設定できる」のように、同じ値での指定も弾きたいルールには `given` を使います。
+- `changed` の条件は、`pre` と `next` の両方を書きます。片方だけを条件にするときは、もう片方を `NO_CONDITION` と書きます。どちらも条件にしないときは、`changed("slug")` のように第 2 引数ごと省きます。
+- `onCreate`・`changed`・`given` と、それを `and`・`or`・`not` で組み合わせた条件は、呼び出し方（どの項目を `NO_UPDATE` にしたかなど）から当たらないと分かれば、そのルールの失敗がメソッドの型から外れます（[呼び出し方による失敗の絞り込み](#呼び出し方による失敗の絞り込み) を参照）。値を見る `next`・`pre`・`actor` やカスタム条件関数は、型から外れません。
+- `changed` は値の変化を、`given` は「その項目に値を書いた（`NO_UPDATE` などの意思ではなく）」という呼び出し側の意思を見ます。既存値と同じ値を指定したとき、`changed` は偽、`given` は真です。「未設定のときだけ設定できる」のように、同じ値での指定も弾きたいルールには `given` を使います。
 - `actor` 述語の第 2 引数（状態 `s`）は型推論できないため、参照する場合は上記のように型注釈を書きます。
 - `changed` の変化判定および `immutable` の比較は `Object.is` で行います。そのため指定できるのは、値が文字列・数値・BigInt・真偽値・symbol・`null`・`undefined` の項目だけです。配列や object（`Date` を含む）の項目を指定すると型エラーになります。中身が同じでも別参照なら「変化した」と判定され、誤って当たったり失敗したりするためです。配列の変化を条件にするときは、何を変化とみなすか（順番を区別するか、要素をどう対応づけるかなど）を `pre(述語)` と `next(述語)` や `check` の中で書いてください。複数フィールドにまたがる条件も、`pre(述語)` と `next(述語)` を `and` 等で組み合わせて書きます。
 - `when` には `{ kind: "changed", ... }` のようなメタデータが付与され、`plan()` で構造を可視化できます。手書きの関数にも `describe("公開済みの記事", (s) => ...)` で説明を付けられます。
@@ -369,7 +371,7 @@ export const blogAcceptsPosts = rule(article.onSave.assuming<Defaulted & { next:
   id: "blogAcceptsPosts",
   description: "投稿を受け付けているブログ",
   requires: { findBlog },
-  when: changed("status", { next: "PUBLISHED" }),
+  when: changed("status", { pre: NO_CONDITION, next: "PUBLISHED" }),
   check: async ({ next }, { findBlog }) => {
     const blog = await findBlog(next.blogId);
     if (Result.isFailure(blog)) return blog;
@@ -567,7 +569,7 @@ export const articleRules = modelRules(article)
 発行されたイベントは、メソッドの成功の値の `events` に、パイプライン上の順に並びます。後段のルールで失敗したときは、それより前の `emit` が発行したイベントも返りません。
 
 ```ts
-const r = await domain.article.update({ input: { id, status: "PUBLISHED" }, actor });
+const r = await domain.article.update({ input: { ...articleUnchanged, id, status: "PUBLISHED" }, actor });
 if (Result.isSuccess(r)) {
   const { persistable, events } = r.value;
   // events: readonly { type: "ARTICLE_PUBLISHED"; articleId: ...; reviewerId: ... }[]
@@ -676,7 +678,7 @@ const testDomain = bind([articleRules], {
 
 ```ts
 const saved = await Result.pipe(
-  domain.article.update({ input: { id: articleId, status: "PUBLISHED" }, actor }),
+  domain.article.update({ input: { ...articleUnchanged, id: articleId, status: "PUBLISHED" }, actor }),
   Result.andThen(({ persistable }) => repository.save(persistable)),
 );
 ```
@@ -693,7 +695,48 @@ const saved = await Result.pipe(
 
 `events` は線路に置いた [`emit`](#条件に応じてイベントを発行する-emit) が発行したイベントの列で、型は発行しうるイベントの和の `readonly` 配列です。`emit` を置いていなければ空の配列です。
 
-`upsert` は `input.id` が無ければ新規作成、あれば `load` の `fetch` で既存値を取得して更新します。`fetch` が失敗を返せば `load` で失敗します。
+`upsert` は `input.id` が `CREATE_NEW` なら新規作成、id なら `load` の `fetch` で既存値を取得して更新します。`fetch` が失敗を返せば `load` で失敗します。
+
+### 入力の書き方 (`NO_UPDATE` / `USE_DEFAULT` / `CREATE_NEW`)
+
+入力には、モデルのすべての項目を書きます。値を書かない項目には、`undefined` を渡したり項目を省いたりせず、意思の名前を書きます。名前の値は symbol なので、`undefined` や省略は型エラーになります。
+
+| 名前          | 書く場所                  | 意味                                                                                                    |
+| ------------- | ------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `NO_UPDATE`   | `update` の value の項目  | 既存の値を変えない                                                                                      |
+| `USE_DEFAULT` | `create` の省略できる項目 | 値は既定に任せる（[`defaultFields`](#組み込みヘルパー-immutable--defaultfields--alwaysallow) で入れる） |
+| `CREATE_NEW`  | `upsert` の `id`          | 新しく作る                                                                                              |
+
+```ts
+import { CREATE_NEW, NO_UPDATE, USE_DEFAULT } from "domain-rules";
+
+// 更新で変えない項目。変える項目だけを後ろで上書きする
+export const articleUnchanged = {
+  blogId: NO_UPDATE,
+  status: NO_UPDATE,
+  authorId: NO_UPDATE,
+  reviewerId: NO_UPDATE,
+  slug: NO_UPDATE,
+  publishAt: NO_UPDATE,
+  approvedAt: NO_UPDATE,
+} as const;
+
+const newArticle = {
+  blogId,
+  authorId,
+  reviewerId,
+  slug,
+  publishAt,
+  status: USE_DEFAULT,
+  approvedAt: USE_DEFAULT,
+} as const;
+
+await domain.article.create({ input: newArticle, actor });
+await domain.article.update({ input: { ...articleUnchanged, id, status: "PUBLISHED" }, actor });
+await domain.article.upsert({ input: { ...newArticle, id: CREATE_NEW }, actor });
+```
+
+すべての項目が入力の型に現れるので、どの項目に値を書いたかが型から分かります。メソッドはこれを使って、[呼び出し方で当たらないルールの失敗を型から外します](#呼び出し方による失敗の絞り込み)。`articleUnchanged` のような値は `as const` を付けて作ってください。付けないと名前の型が `symbol` に広がり、型エラーになります。
 
 ### 実行ステップ
 
@@ -709,7 +752,7 @@ const saved = await Result.pipe(
 
 - **`create`**: `load` をスキップします（`pre` は `null`）。`input` では key と value をそれぞれのスキーマ全体で検証し、両方の問題をまとめて返します。`id` やスキーマにない未知のキーがあると失敗します。
 - **`update`**: 全 5 ステップを実行します。`input` では key をスキーマ全体で、value の差分を入力に含まれた項目だけ各項目のスキーマで検証します（未知のキーがあれば失敗します）。不正な入力は、ここで `load` の前に失敗します。`load` の `fetch` には key だけを渡します。`merge` の後に、重ねた値を value のスキーマ全体で検証し、項目をまたぐ検証に違反していれば `input` の失敗を返します。
-- **`upsert`**: `input.id` が `undefined` なら `create`、指定されていれば `update` と同じステップを実行します。
+- **`upsert`**: `input.id` が `CREATE_NEW` なら `create`、id なら `update` と同じステップを実行します。
 - **`delete`**: `merge` をスキップします（`next` は `null`）。`input` では key をスキーマ全体で検証します。value の項目や未知のキーがあれば失敗します。
 - **`decide`**: `load` と `merge` をスキップします。`input` ではアクションの入力スキーマ全体で検証します。
 
@@ -755,7 +798,7 @@ flowchart LR
 
 ### マージ (`merge`) とルール評価の仕様
 
-- **`merge`（`update` 時）**: 入力で値が `undefined`（未指定）のフィールドは既存値 `pre` をそのまま引き継ぎ（永続化型を維持）、`null` のフィールドは `null` で上書きします。重ねた `next` はスキーマ全体で検証しますが、検証の出力で値を置き換えることはしないので、`pre` から引き継いだ値は永続化型のまま残ります。マージ対象はトップレベルのフィールド（1 段目）のみで、object や配列の項目は入力の値で丸ごと置き換えます。ライブラリはネストした値の中身を見ません。部分的に更新したい値は、モデルの項目をフラットに分けて定義してください。
+- **`merge`（`update` 時）**: 入力で `NO_UPDATE` と書いたフィールドは既存値 `pre` をそのまま引き継ぎ（永続化型を維持）、`null` のフィールドは `null` で上書きします。重ねた `next` はスキーマ全体で検証しますが、検証の出力で値を置き換えることはしないので、`pre` から引き継いだ値は永続化型のまま残ります。マージ対象はトップレベルのフィールド（1 段目）のみで、object や配列の項目は入力の値で丸ごと置き換えます。ライブラリはネストした値の中身を見ません。部分的に更新したい値は、モデルの項目をフラットに分けて定義してください。
 - **`rule` の評価**: 各ルールは直前の状態を受け取り、まず同期関数 `when` を評価します。`false` なら `check` をスキップして状態をそのまま次へ渡し、`true` なら `check` を実行します。`Result.succeed(patch)` なら `patch` を状態にマージ（`next` はフィールド単位でマージ）して次へ進み、`Result.fail(err)` ならそこで停止します。
 
 ### 失敗の型 (`Failure`)
@@ -773,6 +816,32 @@ type Failure =
 
 - ライブラリが失敗の分類（NotFound / Conflict / Infra など）を強制することはなく、ルール固有のエラー表現は自由に定義できます。
 - ルール内で呼んだ `port` が失敗を返した場合でも、`check` がその失敗を返したときにのみルールの失敗になります（`check` 内でリカバリーや別の失敗値への変換が可能です）。
+
+### 呼び出し方による失敗の絞り込み
+
+1 つのルールセットを作成・編集・公開などのすべての呼び出しが通りますが、`create`・`update`・`upsert` の失敗の型には、その呼び出し方で当たりうるルールの失敗だけが入ります。たとえば status だけを変える公開では、`immutable(article.onSave, ["blogId", "authorId"])` や `changed("slug")` を条件にしたルールは当たらないので、その `step` は型に入りません。
+
+```ts
+const r = await domain.article.update({ input: { ...articleUnchanged, id, status: "PUBLISHED" }, actor });
+if (Result.isFailure(r)) {
+  r.error.step; // "immutable" や "uniqueSlug" は入らない。"publishByReviewer" などは残る
+}
+```
+
+当たらないと判定するのは、呼び出し方だけで決まる条件です。
+
+| `when`                         | 当たらないと判定するとき                                                                    |
+| ------------------------------ | ------------------------------------------------------------------------------------------- |
+| `onCreate`                     | `update`                                                                                    |
+| `given("f")`                   | `update` で `f` を `NO_UPDATE` と書いた。`create` で `f` を `USE_DEFAULT` と書いた          |
+| `changed("f")`                 | `update` で `f` を `NO_UPDATE` と書き、前のルールも `next.f` を書かない                     |
+| `changed("f", { pre: 値, … })` | 上に加えて、`create`                                                                        |
+| `and`・`or`・`not`             | 組み合わせた条件から決まるとき（`and` はどれかが当たらない、`or` はどれも当たらない、など） |
+
+- 値を見る `next(...)`・`pre(...)`・`actor(...)`、カスタム条件関数、`always` のルールは、型から外れません。
+- 値と `NO_UPDATE` のどちらもありうる型（`number | NO_UPDATE` など）の項目は、値を書いたかもしれないものとして扱い、型から外しません。
+- `changed` は、前のルールが `next` に書く項目を、値を書いていなくても変わりうるものとして扱います。`blogExists` のように port の結果で値を昇格させるルールは `next.blogId` を書くので、その後ろにある `changed("blogId")` のルールは型に残ります。昇格した値は port の結果で決まり、呼び出し方からは分からないためです。
+- 型から外したルールが実行時に失敗した場合は、ライブラリの不具合として `Panic` を投げます。型にない失敗が値として返ることはありません。
 
 ---
 
@@ -863,7 +932,7 @@ export const articleRepository = {
 };
 
 export const publishArticle = async (id: ArticleId, actor: AppActor, req: { readonly ip: string }) => {
-  const r = await domain.article.update({ input: { id, status: "PUBLISHED" }, actor });
+  const r = await domain.article.update({ input: { ...articleUnchanged, id, status: "PUBLISHED" }, actor });
   if (Result.isFailure(r)) return r;
   await db.transaction((tx) =>
     articleRepository.save(tx, r.value.persistable, { intent: "PUBLISH", ip: req.ip, at: Date.now() }),
@@ -947,7 +1016,7 @@ export const articleRepository = {
 export const publishAll = async (ids: readonly ArticleId[], actor: AppActor) => {
   const persistables: Persistable<typeof article, "update">[] = [];
   for (const id of ids) {
-    const r = await domain.article.update({ input: { id, status: "PUBLISHED" }, actor });
+    const r = await domain.article.update({ input: { ...articleUnchanged, id, status: "PUBLISHED" }, actor });
     if (Result.isFailure(r)) return Result.fail({ id, failure: r.error });
     persistables.push(r.value.persistable);
   }
@@ -975,7 +1044,7 @@ export const publishAll = (ids: readonly ArticleId[], actor: AppActor) =>
   db.transaction(async (tx) => {
     const domain = articleDomainIn(tx);
     for (const id of ids) {
-      const r = await domain.article.update({ input: { id, status: "PUBLISHED" }, actor });
+      const r = await domain.article.update({ input: { ...articleUnchanged, id, status: "PUBLISHED" }, actor });
       // トランザクションを巻き戻すために投げ、呼び出し元で失敗の値に戻す
       if (Result.isFailure(r)) throw new Rollback({ id, failure: r.error });
       await articleRepository.save(tx, r.value.persistable);
@@ -989,8 +1058,10 @@ export const publishAll = (ids: readonly ArticleId[], actor: AppActor) =>
 
 ```ts
 export const publishArticle = (input: { readonly id: ArticleId }, actor: AppActor) =>
-  domain.article.update({ input: { id: input.id, status: "PUBLISHED" }, actor });
+  domain.article.update({ input: { ...articleUnchanged, id: input.id, status: "PUBLISHED" }, actor });
 ```
+
+この関数の失敗の型には、公開の呼び出しで当たりうるルールの失敗だけが入ります（[呼び出し方による失敗の絞り込み](#呼び出し方による失敗の絞り込み)）。ユースケース層で失敗の型を書き直す必要はありません。
 
 項目を指定したこと自体に意味があるルール（「一度決めたら変えられない」など）は、API ではなくモデルのルールとして [`given`](#組み込みの-when-ビルダー) で書きます。
 
@@ -1006,7 +1077,7 @@ export const handlePatchPublishAt = async (params: { id: string }, body: unknown
   if (!parsed.success) return { status: 400, body: parsed.issues };
 
   const r = await domain.article.update({
-    input: { id: params.id, publishAt: Date.parse(parsed.output.publishAt) },
+    input: { ...articleUnchanged, id: params.id, publishAt: Date.parse(parsed.output.publishAt) },
     actor,
   });
   if (Result.isSuccess(r)) {
@@ -1036,7 +1107,10 @@ GraphQL のように成功と失敗を union 型で返せる層では、`@praha/
 export const archiveOldArticles = async () => {
   const ids = await findArticlesToArchive(Date.now() - 365 * 24 * 60 * 60 * 1000);
   for (const id of ids) {
-    const r = await domain.article.update({ input: { id, status: "ARCHIVED" }, actor: systemActor });
+    const r = await domain.article.update({
+      input: { ...articleUnchanged, id, status: "ARCHIVED" },
+      actor: systemActor,
+    });
     if (Result.isSuccess(r)) await db.transaction((tx) => articleRepository.save(tx, r.value.persistable));
   }
 };
@@ -1076,7 +1150,7 @@ check: async ({ next }, { findUser }) => {
 
 ```ts
 const key = `covers/${crypto.randomUUID()}`;
-const r = await domain.article.update({ input: { id, coverImageKey: key }, actor });
+const r = await domain.article.update({ input: { ...articleUnchanged, id, coverImageKey: key }, actor });
 if (Result.isFailure(r)) return r;
 const uploaded = await storage.put(key, image); // 検証を通ってから外部へ置く
 if (Result.isFailure(uploaded)) return uploaded;

@@ -12,6 +12,7 @@ import {
   immutable,
   modelRules,
   next,
+  NO_CONDITION,
   not,
   onCreate,
   port,
@@ -221,7 +222,7 @@ export const blogAcceptsPosts = rule(article.onSave.assuming<Defaulted & { next:
   id: "blogAcceptsPosts",
   description: "投稿を受け付けているブログ",
   requires: { findBlog },
-  when: changed("status", { next: "PUBLISHED" }),
+  when: changed("status", { pre: NO_CONDITION, next: "PUBLISHED" }),
   check: async ({ next }, { findBlog }) => {
     const blog = await findBlog(next.blogId);
     if (Result.isFailure(blog)) return blog;

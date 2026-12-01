@@ -12,6 +12,7 @@ import { port } from "../port/port.ts";
 import { modelRules } from "./model-rules.ts";
 import { Context } from "../port/provider.ts";
 import { invocationOf } from "../port/invocation.ts";
+import { NO_UPDATE } from "../shared/undefined-meanings.ts";
 
 type Operator = { readonly name: string };
 const operator: Operator = { name: "op" };
@@ -145,8 +146,10 @@ test("fetch も rule の check と同じく、safeTry で port の失敗を止�
     })
     .save(save)
     .resolveIn({ invocation: () => invocationOf(context, 0) });
-  expect(open(Result.unwrap(await update({ input: { id: "i1" }, actor: operator })).persistable).pre).toEqual(stored);
-  expect(Result.unwrapError(await update({ input: { id: "i2" }, actor: operator }))).toEqual({
+  expect(
+    open(Result.unwrap(await update({ input: { id: "i1", n: NO_UPDATE }, actor: operator })).persistable).pre,
+  ).toEqual(stored);
+  expect(Result.unwrapError(await update({ input: { id: "i2", n: NO_UPDATE }, actor: operator }))).toEqual({
     step: "load",
     error: "NO_OWNER",
   });
@@ -186,6 +189,6 @@ test("文字列を Date に変換し、Date もそのまま受け付ける schem
     .resolveIn({ invocation: () => invocationOf(context, 0) });
   const moved = await update({ input: { id: "a1", date: "2026-02-01T00:00:00Z" }, actor: operator });
   expect(open(Result.unwrap(moved).persistable).next.date).toEqual(new Date("2026-02-01T00:00:00Z"));
-  const kept = await update({ input: { id: "a1" }, actor: operator });
+  const kept = await update({ input: { id: "a1", date: NO_UPDATE }, actor: operator });
   expect(open(Result.unwrap(kept).persistable).next.date).toBe(stored.date);
 });
