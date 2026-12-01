@@ -28,8 +28,6 @@ const matches = (m: Match | NO_CONDITION, v: unknown) => m === NO_CONDITION || O
 
 type Conditions = Intended<{ readonly pre: Match; readonly next: Match }, NO_CONDITION>;
 export const NO_CONDITIONS = { pre: NO_CONDITION, next: NO_CONDITION } as const satisfies Conditions;
-// 省けるかどうかは NO_CONDITION の型で変わるので、どちらの型でも同じ書き方で読む
-const conditionsOf = (args: readonly (Conditions | undefined)[]): Conditions => args[0] ?? NO_CONDITIONS;
 // pre を条件にすると、作成(pre が null)では当たらない
 type CreatableOn<C> = C extends { readonly pre: infer P } ? (NO_CONDITION extends P ? true : false) : true;
 
@@ -37,10 +35,10 @@ type ChangedShape<F, C> = { readonly k: "changed"; readonly f: F; readonly creat
 
 export const changed = <const F extends string, const C extends Conditions = typeof NO_CONDITIONS>(
   field: F,
-  // NO_CONDITION が undefined のあいだは、条件をまとめて省ける
-  ...args: undefined extends NO_CONDITION ? [values?: C] : [values: C]
+  // 条件をまとめて省くのは、条件を付けないことだけを意味する。項目ごとに省くと意思が読めないので、項目は NO_CONDITION で書く
+  conditions?: C,
 ): When<"save", Changed<F>, ChangedShape<F, C>> => {
-  const values = conditionsOf(args);
+  const values: Conditions = conditions ?? NO_CONDITIONS;
   return whenOf<"save", Changed<F>, ChangedShape<F, C>>(
     {
       kind: "changed",

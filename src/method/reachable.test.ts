@@ -5,7 +5,7 @@ import { defineModel } from "../definition/model.ts";
 import { immutable } from "../pipeline/builtin-rules.ts";
 import { rule } from "../pipeline/rule.ts";
 import { ruleset } from "../pipeline/ruleset.ts";
-import { changed, given, not, NO_CONDITIONS, onCreate } from "../pipeline/when/builders.ts";
+import { changed, given, not, onCreate } from "../pipeline/when/builders.ts";
 import { always } from "../pipeline/when/step.ts";
 import { whenOf } from "../pipeline/when/when.ts";
 import { invocationOf } from "../port/invocation.ts";
@@ -67,7 +67,7 @@ const setup = (stored: Stored = { id: "i1", a: 0, b: 5 }) => {
       rule(item.onSave, {
         id: "aChanged",
         description: "",
-        when: changed("a", NO_CONDITIONS),
+        when: changed("a"),
         check: (s) => failWhen("A_CHANGED", s.next.a === 98),
       }),
     )
@@ -92,7 +92,7 @@ const setup = (stored: Stored = { id: "i1", a: 0, b: 5 }) => {
       rule(item.onSave, {
         id: "bChanged",
         description: "",
-        when: changed("b", NO_CONDITIONS),
+        when: changed("b"),
         check: (s) => failWhen("B_CHANGED", s.next.b === 6),
       }),
     )

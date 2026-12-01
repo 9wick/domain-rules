@@ -3,7 +3,7 @@ import type { Track, TrackKind } from "../definition/track.ts";
 import type { NoPorts } from "../port/port.ts";
 import type { ByValueKeys } from "../shared/by-value.ts";
 import { rule, type Rule } from "./rule.ts";
-import { changed, NO_CONDITIONS, onCreate } from "./when/builders.ts";
+import { changed, onCreate } from "./when/builders.ts";
 import { always } from "./when/step.ts";
 import { describeWhen, whenOf, type Always } from "./when/when.ts";
 
@@ -40,7 +40,7 @@ const immutableRule = <
         kind: "and",
         conditions: [
           { kind: "not", condition: describeWhen(onCreate) },
-          { kind: "or", conditions: fields.map((f) => describeWhen(changed(f, NO_CONDITIONS))) },
+          { kind: "or", conditions: fields.map((f) => describeWhen(changed(f))) },
         ],
       },
       (s) => s.pre !== null && changedField(s) !== undefined,

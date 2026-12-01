@@ -1,5 +1,5 @@
 import { describe as group, expect, test } from "vite-plus/test";
-import { actor, and, changed, describe, given, next, not, NO_CONDITIONS, onCreate, or, pre } from "./builders.ts";
+import { actor, and, changed, describe, given, next, not, onCreate, or, pre } from "./builders.ts";
 import { NO_CONDITION } from "../../shared/undefined-meanings.ts";
 import { always } from "./step.ts";
 
@@ -14,7 +14,7 @@ group("changed", () => {
   const cases: [string, (s: S) => boolean, [string | null, string, boolean][]][] = [
     [
       "項目だけ",
-      changed("status", NO_CONDITIONS),
+      changed("status"),
       [
         [null, "DRAFT", true],
         ["DRAFT", "DRAFT", false],
@@ -89,7 +89,7 @@ group("given", () => {
 
   test("同じ値を指定したとき、changed は偽で given は真", () => {
     const s = updated("DRAFT", { status: "DRAFT" });
-    expect([changed("status", NO_CONDITIONS)(s), given("status")(s)]).toEqual([false, true]);
+    expect([changed("status")(s), given("status")(s)]).toEqual([false, true]);
   });
 
   test("説明は指定を見る項目を持つ", () => {
@@ -114,8 +114,8 @@ group("ほかの when", () => {
       state(null, "DRAFT"),
       true,
     ],
-    ["and", and(not(onCreate), changed("status", NO_CONDITIONS)), state("DRAFT", "PUBLISHED"), true],
-    ["and はすべてを要求する", and(not(onCreate), changed("status", NO_CONDITIONS)), state(null, "PUBLISHED"), false],
+    ["and", and(not(onCreate), changed("status")), state("DRAFT", "PUBLISHED"), true],
+    ["and はすべてを要求する", and(not(onCreate), changed("status")), state(null, "PUBLISHED"), false],
     ["or", or(onCreate, next(isDraft)), state("PUBLISHED", "DRAFT"), true],
     ["or はどれも偽なら偽", or(onCreate, next(isDraft)), state("DRAFT", "PUBLISHED"), false],
     ["手書きの関数", describe("下書きのまま", (s: S) => s.next.status === "DRAFT"), state("DRAFT", "DRAFT"), true],

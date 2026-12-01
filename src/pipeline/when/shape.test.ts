@@ -1,7 +1,7 @@
 import { describe as group, expect, expectTypeOf, test } from "vite-plus/test";
 import { NO_CONDITION } from "../../shared/undefined-meanings.ts";
 import { immutable } from "../builtin-rules.ts";
-import { actor, and, changed, describe, given, next, NO_CONDITIONS, not, onCreate, or, pre } from "./builders.ts";
+import { actor, and, changed, describe, given, next, not, onCreate, or, pre } from "./builders.ts";
 import { evaluate, type Evaluate, type RuntimeFacts } from "./shape.ts";
 import { always } from "./step.ts";
 import { describeWhen, type ShapeOf } from "./when.ts";
@@ -39,7 +39,7 @@ group("builder の形と説明は、同じ呼び出しで同じ答えになる",
   });
 
   test("changed は、指定も書き換えもしていない項目なら当たらない", () => {
-    const w = changed("a", NO_CONDITIONS);
+    const w = changed("a");
     expectTypeOf<Evaluate<ShapeOf<typeof w>, Updated<"a">, never>>().toEqualTypeOf<"maybe">();
     expectTypeOf<Evaluate<ShapeOf<typeof w>, Updated<"b">, never>>().toEqualTypeOf<"no">();
     expectTypeOf<Evaluate<ShapeOf<typeof w>, Updated<"b">, "a">>().toEqualTypeOf<"maybe">();
@@ -76,7 +76,7 @@ group("builder の形と説明は、同じ呼び出しで同じ答えになる",
   });
 
   test("and・or・not は、決まる答えだけを組み合わせる", () => {
-    const both = and(not(onCreate), changed("a", NO_CONDITIONS));
+    const both = and(not(onCreate), changed("a"));
     const either = or(onCreate, given("b"));
     const negated = not(given("a"));
     expectTypeOf<Evaluate<ShapeOf<typeof both>, Updated<"b">, never>>().toEqualTypeOf<"no">();
