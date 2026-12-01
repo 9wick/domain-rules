@@ -4,6 +4,7 @@ import type { DeleteState, Model, OptionalKeys, SaveState, ValueOf } from "../de
 import type { Invocation } from "../port/invocation.ts";
 import { CREATE_NEW, USE_DEFAULT, type Intended, type NO_UPDATE } from "../shared/undefined-meanings.ts";
 import type { Args, BindCtx } from "./context.ts";
+import { reachable, type CreateFacts, type ReachableFailure, type UpdateFacts, type UpsertFacts } from "./reachable.ts";
 import { seal, type Deletable, type Persistable } from "./seal.ts";
 import {
   checkWhole,
@@ -63,20 +64,32 @@ type CreateInput<KI, VI> = Omit<KI, "id"> & CreateValue<VI>;
 type UpdateInput<KI, VI> = WithId<KI> & Intended<VI, NO_UPDATE>;
 type UpsertInput<KI, VI> = (CreateInput<KI, VI> & Intended<{ readonly id: never }, CREATE_NEW>) | UpdateInput<KI, VI>;
 
-export type CreateMethod<N extends string, KI, KO, VI, VO, P, Act, A, E, Ev> = (
-  args: Args<CreateInput<KI, VI>, Act>,
-) => Result.ResultAsync<Saved<Persistable<Model<N, KI, KO, VI, VO, P, Act>, "create", P, A>, Ev>, InputFailure | E>;
-export type UpdateMethod<N extends string, KI, KO, VI, VO, P, Act, Pre, A, E, LE, Ev> = (
-  args: Args<UpdateInput<KI, VI>, Act>,
+// 入力の型を引数から推論すると、型にない項目を渡しても型エラーにならない。型にない項目を never にして止める
+type Exact<In, Allowed> = In & { readonly [K in Exclude<keyof In, keyof Allowed>]: never };
+// 保存のメソッドは入力の型を受け取り、その呼び出し方で当たりうる rule の失敗だけを返す型にする。Es は保存の線路の rule の記録
+export type CreateMethod<N extends string, KI, KO, VI, VO, P, Act, A, E, Ev, Es = readonly unknown[]> = <
+  const In extends CreateInput<KI, VI>,
+>(
+  args: Args<Exact<In, CreateInput<KI, VI>>, Act>,
+) => Result.ResultAsync<
+  Saved<Persistable<Model<N, KI, KO, VI, VO, P, Act>, "create", P, A>, Ev>,
+  InputFailure | ReachableFailure<Es, E, CreateFacts<In>>
+>;
+export type UpdateMethod<N extends string, KI, KO, VI, VO, P, Act, Pre, A, E, LE, Ev, Es = readonly unknown[]> = <
+  const In extends UpdateInput<KI, VI>,
+>(
+  args: Args<Exact<In, UpdateInput<KI, VI>>, Act>,
 ) => Result.ResultAsync<
   Saved<Persistable<Model<N, KI, KO, VI, VO, P, Act>, "update", Pre, A>, Ev>,
-  InputFailure | LoadFailureOf<LE> | E
+  InputFailure | LoadFailureOf<LE> | ReachableFailure<Es, E, UpdateFacts<In>>
 >;
-export type UpsertMethod<N extends string, KI, KO, VI, VO, P, Act, Pre, A, E, LE, Ev> = (
-  args: Args<UpsertInput<KI, VI>, Act>,
+export type UpsertMethod<N extends string, KI, KO, VI, VO, P, Act, Pre, A, E, LE, Ev, Es = readonly unknown[]> = <
+  const In extends UpsertInput<KI, VI>,
+>(
+  args: Args<Exact<In, UpsertInput<KI, VI>>, Act>,
 ) => Result.ResultAsync<
   Saved<Persistable<Model<N, KI, KO, VI, VO, P, Act>, "create" | "update", Pre, A>, Ev>,
-  InputFailure | LoadFailureOf<LE> | E
+  InputFailure | LoadFailureOf<LE> | ReachableFailure<Es, E, UpsertFacts<In>>
 >;
 export type DeleteMethod<N extends string, KI, KO, VI, VO, P, Act, Pre, A, E, LE, Ev> = (
   args: Args<WithId<KI>, Act>,
@@ -226,13 +239,13 @@ const updateIn = async <
 };
 
 export const createMethod =
-  <N extends string, KI, KO, VI, VO, P, Act, A, E, Ev>(
+  <N extends string, KI, KO, VI, VO, P, Act, A, E, Ev, Es>(
     model: Model<N, KI, KO, VI, VO, P, Act>,
     rules: SaveRun<never, ValueOf<KO, VO>, P, Act, A, E, Ev>,
-  ): ((ctx: BindCtx) => CreateMethod<N, KI, KO, VI, VO, P, Act, A, E, Ev>) =>
+  ): ((ctx: BindCtx) => CreateMethod<N, KI, KO, VI, VO, P, Act, A, E, Ev, Es>) =>
   (ctx) =>
-  ({ input, actor }) =>
-    createIn(ctx, model, rules, input, actor);
+  async ({ input, actor }) =>
+    reachable(await createIn(ctx, model, rules, input, actor));
 
 export const updateMethod =
   <
@@ -248,14 +261,15 @@ export const updateMethod =
     A,
     E,
     Ev,
+    Es,
   >(
     model: Model<N, KI, KO, VI, VO, P, Act>,
     load: LoadRun<KO, Act, Pre, LE>,
     rules: SaveRun<Pre, ValueOf<KO, VO>, P, Act, A, E, Ev>,
-  ): ((ctx: BindCtx) => UpdateMethod<N, KI, KO, VI, VO, P, Act, Pre, A, E, LE, Ev>) =>
+  ): ((ctx: BindCtx) => UpdateMethod<N, KI, KO, VI, VO, P, Act, Pre, A, E, LE, Ev, Es>) =>
   (ctx) =>
-  ({ input, actor }) =>
-    updateIn(ctx, model, load, rules, input, actor);
+  async ({ input, actor }) =>
+    reachable(await updateIn(ctx, model, load, rules, input, actor));
 
 // input に id がなければ新規作成、あれば更新する
 export const upsertMethod =
@@ -272,17 +286,20 @@ export const upsertMethod =
     A,
     E,
     Ev,
+    Es,
   >(
     model: Model<N, KI, KO, VI, VO, P, Act>,
     load: LoadRun<KO, Act, Pre, LE>,
     rules: SaveRun<Pre, ValueOf<KO, VO>, P, Act, A, E, Ev>,
-  ): ((ctx: BindCtx) => UpsertMethod<N, KI, KO, VI, VO, P, Act, Pre, A, E, LE, Ev>) =>
+  ): ((ctx: BindCtx) => UpsertMethod<N, KI, KO, VI, VO, P, Act, Pre, A, E, LE, Ev, Es>) =>
   (ctx) =>
-  ({ input, actor }) => {
+  async ({ input, actor }) => {
     const fields: State = input;
-    return fields["id"] === CREATE_NEW
-      ? createIn(ctx, model, rules, withoutKey(fields, "id"), actor)
-      : updateIn(ctx, model, load, rules, fields, actor);
+    return reachable(
+      fields["id"] === CREATE_NEW
+        ? await createIn(ctx, model, rules, withoutKey(fields, "id"), actor)
+        : await updateIn(ctx, model, load, rules, fields, actor),
+    );
   };
 
 export const deleteMethod =

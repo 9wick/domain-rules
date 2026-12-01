@@ -8,10 +8,15 @@ import {
   type CombinedKinds,
   type CombinedNeed,
   type Match,
+  type ShapesOf,
   type When,
 } from "./when.ts";
+import type { Shape } from "./shape.ts";
 
-export const onCreate = whenOf<"save", { readonly pre: unknown }>({ kind: "onCreate" }, (s) => s.pre === null);
+export const onCreate = whenOf<"save", { readonly pre: unknown }, { readonly k: "onCreate" }>(
+  { kind: "onCreate" },
+  (s) => s.pre === null,
+);
 
 type Fields<F extends string> = { readonly [P in F]: unknown };
 // 変化は Object.is で判定するので、比べる項目は値で比べられるものに限る。配列や object の項目は別参照なら中身が同じでも変化と判定されるので、型エラーにする
@@ -23,14 +28,20 @@ const matches = (m: Match | NO_CONDITION, v: unknown) => m === NO_CONDITION || O
 
 type Conditions = Intended<{ readonly pre: Match; readonly next: Match }, NO_CONDITION>;
 export const NO_CONDITIONS = { pre: NO_CONDITION, next: NO_CONDITION } as const satisfies Conditions;
-// NO_CONDITION が undefined のあいだは、条件をまとめて省ける
-type ConditionsArg = undefined extends NO_CONDITION ? [values?: Conditions] : [values: Conditions];
 // 省けるかどうかは NO_CONDITION の型で変わるので、どちらの型でも同じ書き方で読む
 const conditionsOf = (args: readonly (Conditions | undefined)[]): Conditions => args[0] ?? NO_CONDITIONS;
+// pre を条件にすると、作成(pre が null)では当たらない
+type CreatableOn<C> = C extends { readonly pre: infer P } ? (NO_CONDITION extends P ? true : false) : true;
 
-export const changed = <const F extends string>(field: F, ...args: ConditionsArg): When<"save", Changed<F>> => {
+type ChangedShape<F, C> = { readonly k: "changed"; readonly f: F; readonly create: CreatableOn<C> };
+
+export const changed = <const F extends string, const C extends Conditions = typeof NO_CONDITIONS>(
+  field: F,
+  // NO_CONDITION が undefined のあいだは、条件をまとめて省ける
+  ...args: undefined extends NO_CONDITION ? [values?: C] : [values: C]
+): When<"save", Changed<F>, ChangedShape<F, C>> => {
   const values = conditionsOf(args);
-  return whenOf(
+  return whenOf<"save", Changed<F>, ChangedShape<F, C>>(
     {
       kind: "changed",
       field,
@@ -52,8 +63,12 @@ type Given<F extends string> = { readonly input: object } & (
   | { readonly next: Fields<F> }
   | { readonly pre: Fields<F> }
 );
-export const given = <const F extends string>(field: F): When<"save" | "delete", Given<F>> =>
-  whenOf({ kind: "given", field }, (s: Given<F>) => Object.hasOwn(s.input, field));
+export const given = <const F extends string>(
+  field: F,
+): When<"save" | "delete", Given<F>, { readonly k: "given"; readonly f: F }> =>
+  whenOf<"save" | "delete", Given<F>, { readonly k: "given"; readonly f: F }>({ kind: "given", field }, (s) =>
+    Object.hasOwn(s.input, field),
+  );
 
 export const next = <V>(predicate: (v: V) => boolean): When<"save", { readonly next: V }> =>
   whenOf({ kind: "next" }, (s: { readonly next: V }) => predicate(s.next));
@@ -70,20 +85,28 @@ type Combinable<Ws> = Ws & readonly ((s: CombinedNeed<Ws>) => boolean)[];
 
 export const and = <const Ws extends readonly AnyWhen[]>(
   ...ws: Combinable<Ws>
-): When<CombinedKinds<Ws>, CombinedNeed<Ws>> => {
+): When<CombinedKinds<Ws>, CombinedNeed<Ws>, { readonly k: "and"; readonly c: ShapesOf<Ws> }> => {
   const tests: readonly ((s: CombinedNeed<Ws>) => boolean)[] = ws;
-  return whenOf({ kind: "and", conditions: ws.map(describeWhen) }, (s: CombinedNeed<Ws>) => tests.every((w) => w(s)));
+  return whenOf<CombinedKinds<Ws>, CombinedNeed<Ws>, { readonly k: "and"; readonly c: ShapesOf<Ws> }>(
+    { kind: "and", conditions: ws.map(describeWhen) },
+    (s) => tests.every((w) => w(s)),
+  );
 };
 
 export const or = <const Ws extends readonly AnyWhen[]>(
   ...ws: Combinable<Ws>
-): When<CombinedKinds<Ws>, CombinedNeed<Ws>> => {
+): When<CombinedKinds<Ws>, CombinedNeed<Ws>, { readonly k: "or"; readonly c: ShapesOf<Ws> }> => {
   const tests: readonly ((s: CombinedNeed<Ws>) => boolean)[] = ws;
-  return whenOf({ kind: "or", conditions: ws.map(describeWhen) }, (s: CombinedNeed<Ws>) => tests.some((w) => w(s)));
+  return whenOf<CombinedKinds<Ws>, CombinedNeed<Ws>, { readonly k: "or"; readonly c: ShapesOf<Ws> }>(
+    { kind: "or", conditions: ws.map(describeWhen) },
+    (s) => tests.some((w) => w(s)),
+  );
 };
 
-export const not = <K extends TrackKind, N>(w: When<K, N>): When<K, N> =>
-  whenOf({ kind: "not", condition: describeWhen(w) }, (s: N) => !w(s));
+export const not = <K extends TrackKind, N, D extends Shape>(
+  w: When<K, N, D>,
+): When<K, N, { readonly k: "not"; readonly c: D }> =>
+  whenOf<K, N, { readonly k: "not"; readonly c: D }>({ kind: "not", condition: describeWhen(w) }, (s) => !w(s));
 
 export const describe = <S>(description: string, f: (s: S) => boolean): When<TrackKind, S> =>
   whenOf({ kind: "custom", description }, f);

@@ -11,9 +11,23 @@ const valueOf = (o: object | null, f: string): unknown => (o === null ? undefine
 
 type SaveTrackState = { readonly pre: object | null; readonly next: object };
 
-const immutableRule = <T extends string, S extends SaveTrackState, const I extends string>(
+// and(not(onCreate), or(changed(...))) と同じ形
+type ImmutableShape<F> = {
+  readonly k: "and";
+  readonly c: readonly [
+    { readonly k: "not"; readonly c: { readonly k: "onCreate" } },
+    { readonly k: "or"; readonly c: readonly { readonly k: "changed"; readonly f: F; readonly create: true }[] },
+  ];
+};
+
+const immutableRule = <
+  T extends string,
+  S extends SaveTrackState,
+  const I extends string,
+  const F extends ByValueKeys<S["next"]>,
+>(
   track: Track<"save", T, S>,
-  fields: readonly ByValueKeys<S["next"]>[],
+  fields: readonly F[],
   id: I,
 ) => {
   const changedField = (s: S) => fields.find((f) => !Object.is(valueOf(s.pre, f), valueOf(s.next, f)));
@@ -21,7 +35,7 @@ const immutableRule = <T extends string, S extends SaveTrackState, const I exten
     id,
     description: `fields immutable after creation: ${fields.join(", ")}`,
     // 説明は and(not(onCreate), or(changed(...))) と同じ形にする。判定は項目の数によらず1つの関数で書く
-    when: whenOf<"save", S>(
+    when: whenOf<"save", S, ImmutableShape<F>>(
       {
         kind: "and",
         conditions: [
@@ -39,15 +53,20 @@ const immutableRule = <T extends string, S extends SaveTrackState, const I exten
 };
 
 // id は既定で "immutable"。同じ線路に複数置いて失敗の step でも区別したいときだけ、id を渡して変える
-export function immutable<T extends string, S extends SaveTrackState>(
+export function immutable<T extends string, S extends SaveTrackState, const F extends ByValueKeys<S["next"]>>(
   track: Track<"save", T, S>,
-  fields: readonly ByValueKeys<S["next"]>[],
-): ReturnType<typeof immutableRule<T, S, "immutable">>;
-export function immutable<T extends string, S extends SaveTrackState, const I extends string>(
+  fields: readonly F[],
+): ReturnType<typeof immutableRule<T, S, "immutable", F>>;
+export function immutable<
+  T extends string,
+  S extends SaveTrackState,
+  const I extends string,
+  const F extends ByValueKeys<S["next"]>,
+>(
   track: Track<"save", T, S>,
-  fields: readonly ByValueKeys<S["next"]>[],
+  fields: readonly F[],
   options: { readonly id: I },
-): ReturnType<typeof immutableRule<T, S, I>>;
+): ReturnType<typeof immutableRule<T, S, I, F>>;
 export function immutable<T extends string, S extends SaveTrackState>(
   track: Track<"save", T, S>,
   fields: readonly ByValueKeys<S["next"]>[],

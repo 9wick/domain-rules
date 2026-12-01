@@ -19,6 +19,7 @@ import type { Checked, FailureOf, SuccessOf } from "../pipeline/rule.ts";
 import type {
   PlannedRule,
   portNames,
+  RulesetEntries,
   RulesetError,
   RulesetEvents,
   RulesetOut,
@@ -177,12 +178,17 @@ export class ModelRulesStart<N extends string, KI, KO, VI, VO, P, Act> implement
     SA = ActorOf<CreateStart<ValueOf<KO, VO>, Act> & RulesetOut<Save>>,
     SE = RulesetError<Save>,
     SV = RulesetEvents<Save>,
+    SX = RulesetEntries<Save>,
   >(
     rules: Save &
       PersistedGuard<Model<N, KI, KO, VI, VO, P, Act>, CreateStart<ValueOf<KO, VO>, Act> & RulesetOut<NoInfer<Save>>> &
       SaveRun<never, NoInfer<ValueOf<KO, VO>>, NoInfer<P>, NoInfer<Act>, NoInfer<SA>, NoInfer<SE>, NoInfer<SV>>,
-  ): ModelRulesDone<N, { readonly create: CreateMethod<N, KI, KO, VI, VO, P, Act, SA, SE, SV> }, RulesetPorts<Save>> {
-    const create = createMethod<N, KI, KO, VI, VO, P, Act, SA, SE, SV>(this.model, rules);
+  ): ModelRulesDone<
+    N,
+    { readonly create: CreateMethod<N, KI, KO, VI, VO, P, Act, SA, SE, SV, SX> },
+    RulesetPorts<Save>
+  > {
+    const create = createMethod<N, KI, KO, VI, VO, P, Act, SA, SE, SV, SX>(this.model, rules);
     return new ModelRulesDone(this.name, { save: rules }, (ctx: BindCtx) => Object.freeze({ create: create(ctx) }));
   }
 }
@@ -238,6 +244,7 @@ export class ModelRulesLoaded<
     SA = ActorOf<SaveState<Pre | null, ValueOf<KO, VO>, Act> & RulesetOut<Save>>,
     SE = RulesetError<Save>,
     SV = RulesetEvents<Save>,
+    SX = RulesetEntries<Save>,
   >(
     this: ModelRulesLoaded<N, KI, KO, VI, VO, P, Act, Pre, LE, PN, Ms & { readonly create?: never }>,
     rules: Save &
@@ -249,9 +256,9 @@ export class ModelRulesLoaded<
       SaveRun<NoInfer<Pre>, NoInfer<ValueOf<KO, VO>>, NoInfer<P>, NoInfer<Act>, NoInfer<SA>, NoInfer<SE>, NoInfer<SV>>,
   ) {
     const { model, load, resolveIn } = this;
-    const create = createMethod<N, KI, KO, VI, VO, P, Act, SA, SE, SV>(model, rules);
-    const update = updateMethod<N, KI, KO, VI, VO, P, Act, Pre, LE, SA, SE, SV>(model, load, rules);
-    const upsert = upsertMethod<N, KI, KO, VI, VO, P, Act, Pre, LE, SA, SE, SV>(model, load, rules);
+    const create = createMethod<N, KI, KO, VI, VO, P, Act, SA, SE, SV, SX>(model, rules);
+    const update = updateMethod<N, KI, KO, VI, VO, P, Act, Pre, LE, SA, SE, SV, SX>(model, load, rules);
+    const upsert = upsertMethod<N, KI, KO, VI, VO, P, Act, Pre, LE, SA, SE, SV, SX>(model, load, rules);
     return new ModelRulesLoaded<
       N,
       KI,

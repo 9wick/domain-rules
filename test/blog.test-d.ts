@@ -35,21 +35,19 @@ describe("型", () => {
       actor: { id: v.parse(UserIdSchema, "usr_1"), role: "MEMBER" },
     });
     if (Result.isFailure(r)) {
+      // status だけを指定した呼び出しでは、ほかの項目の変化を条件にした rule(immutable や slug・publishAt の rule)は当たらない。
+      // reviewerId は手前の reviewerExists が next に書くので、reviewerChangeByAuthor は残る
       expectTypeOf(r.error.step).toEqualTypeOf<
         | "input"
         | "load"
         | "memberOnly"
         | "defaultFields"
         | "allowedStatusTransition"
-        | "immutable"
         | "blogExists"
         | "reviewerExists"
         | "reviewerIsNotAuthor"
-        | "uniqueSlug"
-        | "publishAtInFuture"
         | "publishByReviewer"
         | "reviewerChangeByAuthor"
-        | "slugChangeAfterPublishByAdmin"
         | "publishedIsApproved"
         | "blogAcceptsPosts"
         | "keepExistingId"
