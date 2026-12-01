@@ -68,7 +68,7 @@ export type Persisted<M extends Model> = StandardSchemaV1.InferOutput<M["schema"
 export type ModelActor<M extends Model> =
   M["onDelete"] extends Track<"delete", string, DeleteState<unknown, unknown, infer A>> ? A : never;
 
-type OptionalKeys<T> = { [K in keyof T]-?: {} extends Pick<T, K> ? K : never }[keyof T];
+export type OptionalKeys<T> = { [K in keyof T]-?: {} extends Pick<T, K> ? K : never }[keyof T];
 
 // 入力で省略できる項目が検証のあとで必ずあるなら、schema が既定値を補っている。既定値はルールで next に入れる
 type NoDefault<In, Out> = [Exclude<OptionalKeys<In>, OptionalKeys<Out>>] extends [never]

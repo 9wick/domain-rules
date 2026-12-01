@@ -1,4 +1,6 @@
 import type { TrackKind } from "../../definition/track.ts";
+import type { ByValue } from "../../shared/by-value.ts";
+import { NO_CONDITION, type Intended } from "../../shared/undefined-meanings.ts";
 import {
   describeWhen,
   whenOf,
@@ -12,21 +14,36 @@ import {
 export const onCreate = whenOf<"save", { readonly pre: unknown }>({ kind: "onCreate" }, (s) => s.pre === null);
 
 type Fields<F extends string> = { readonly [P in F]: unknown };
-type Changed<F extends string> = { readonly pre: Fields<F> | null; readonly next: Fields<F> };
+// 変化は Object.is で判定するので、比べる項目は値で比べられるものに限る。配列や object の項目は別参照なら中身が同じでも変化と判定されるので、型エラーにする
+type ComparedFields<F extends string> = { readonly [P in F]: ByValue };
+type Changed<F extends string> = { readonly pre: ComparedFields<F> | null; readonly next: ComparedFields<F> };
 
-const fieldOf = <F extends string>(o: Fields<F>, field: F): unknown => o[field];
-const matches = (m: Match | undefined, v: unknown) => m === undefined || Object.is(m, v);
+const fieldOf = <F extends string>(o: ComparedFields<F>, field: F): ByValue => o[field];
+const matches = (m: Match | NO_CONDITION, v: unknown) => m === NO_CONDITION || Object.is(m, v);
+
+type Conditions = Intended<{ readonly pre: Match; readonly next: Match }, NO_CONDITION>;
+export const NO_CONDITIONS = { pre: NO_CONDITION, next: NO_CONDITION } as const satisfies Conditions;
+// NO_CONDITION が undefined のあいだは、条件をまとめて省ける
+type ConditionsArg = undefined extends NO_CONDITION ? [values?: Conditions] : [values: Conditions];
 
 export const changed = <const F extends string>(
   field: F,
-  values: { readonly pre?: Match | undefined; readonly next?: Match | undefined } = {},
+  ...[values = NO_CONDITIONS]: ConditionsArg
 ): When<"save", Changed<F>> =>
-  whenOf({ kind: "changed", field, ...values }, (s: Changed<F>) => {
-    const after = fieldOf(s.next, field);
-    if (s.pre === null) return values.pre === undefined && matches(values.next, after);
-    const before = fieldOf(s.pre, field);
-    return !Object.is(before, after) && matches(values.pre, before) && matches(values.next, after);
-  });
+  whenOf(
+    {
+      kind: "changed",
+      field,
+      ...(values.pre === NO_CONDITION ? {} : { pre: values.pre }),
+      ...(values.next === NO_CONDITION ? {} : { next: values.next }),
+    },
+    (s: Changed<F>) => {
+      const after = fieldOf(s.next, field);
+      if (s.pre === null) return values.pre === NO_CONDITION && matches(values.next, after);
+      const before = fieldOf(s.pre, field);
+      return !Object.is(before, after) && matches(values.pre, before) && matches(values.next, after);
+    },
+  );
 
 // 値が変わったかではなく、呼び出し時にその項目を指定したかを見る。null を指定したときも当たる。
 // input は項目がすべて省略可能で項目名を確かめられないので、保存なら next、削除なら pre に項目があることを求めて、model にない項目名を型エラーにする
