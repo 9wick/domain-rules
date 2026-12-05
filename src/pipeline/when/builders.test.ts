@@ -1,5 +1,6 @@
 import { describe as group, expect, test } from "vite-plus/test";
 import { actor, and, changed, describe, given, next, not, onCreate, or, pre } from "./builders.ts";
+import { NO_CONDITION } from "../../shared/undefined-meanings.ts";
 import { always } from "./step.ts";
 
 type S = { pre: { status: string } | null; next: { status: string }; actor: { role: string } };
@@ -22,7 +23,7 @@ group("changed", () => {
     ],
     [
       "pre だけ",
-      changed("status", { pre: "DRAFT" }),
+      changed("status", { pre: "DRAFT", next: NO_CONDITION }),
       [
         [null, "DRAFT", false],
         ["DRAFT", "PUBLISHED", true],
@@ -32,7 +33,7 @@ group("changed", () => {
     ],
     [
       "next だけ",
-      changed("status", { next: "PUBLISHED" }),
+      changed("status", { pre: NO_CONDITION, next: "PUBLISHED" }),
       [
         [null, "PUBLISHED", true],
         [null, "DRAFT", false],
@@ -51,8 +52,8 @@ group("changed", () => {
       ],
     ],
     [
-      "undefined は条件なし",
-      changed("status", { pre: undefined, next: undefined }),
+      "NO_CONDITION は条件なし",
+      changed("status", { pre: NO_CONDITION, next: NO_CONDITION }),
       [
         [null, "DRAFT", true],
         ["DRAFT", "PUBLISHED", true],
@@ -124,7 +125,7 @@ group("ほかの when", () => {
   });
 
   test("組み合わせた when の説明は、組み合わせた形を保つ", () => {
-    expect(and(not(onCreate), changed("status", { pre: "DRAFT" })).description).toEqual({
+    expect(and(not(onCreate), changed("status", { pre: "DRAFT", next: NO_CONDITION })).description).toEqual({
       kind: "and",
       conditions: [
         { kind: "not", condition: { kind: "onCreate" } },

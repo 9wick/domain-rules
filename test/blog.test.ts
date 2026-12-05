@@ -1,7 +1,7 @@
 import { Result } from "@praha/byethrow";
 import * as v from "valibot";
 import { describe, expect, test } from "vite-plus/test";
-import { bind, clock, open, plan, provide, type Provider } from "../src/index.ts";
+import { bind, clock, CREATE_NEW, NO_UPDATE, open, plan, provide, USE_DEFAULT, type Provider } from "../src/index.ts";
 import {
   articleRules,
   findArticle,
@@ -73,7 +73,19 @@ const newArticle = {
   reviewerId: "usr_reviewer",
   slug: "new",
   publishAt: NOW + 1000,
-};
+  status: USE_DEFAULT,
+  approvedAt: USE_DEFAULT,
+} as const;
+
+// 更新で指定しない項目。指定する項目だけを後ろで上書きする
+// blogId と authorId は作成のあとに変えられないので、update の入力に書かない
+const unchanged = {
+  status: NO_UPDATE,
+  reviewerId: NO_UPDATE,
+  slug: NO_UPDATE,
+  publishAt: NO_UPDATE,
+  approvedAt: NO_UPDATE,
+} as const;
 
 describe("create", () => {
   test("検証して既定値を入れ、昇格させた値に封をする", async () => {
@@ -138,7 +150,7 @@ describe("create", () => {
 describe("update", () => {
   test("入力にない項目は既存の値を残し、変わらない値は取得しない", async () => {
     const { domain, calls } = setup();
-    const r = await domain.article.update({ input: { id: "art_1", slug: "renamed" }, actor: author });
+    const r = await domain.article.update({ input: { ...unchanged, id: "art_1", slug: "renamed" }, actor: author });
     const { pre, next } = open(Result.unwrap(r).persistable);
     expect(pre).toEqual(draft);
     expect(next).toEqual({ ...draft, slug: "renamed" });
@@ -147,50 +159,63 @@ describe("update", () => {
 
   test("null は空にする", async () => {
     const { domain } = setup();
-    const r = await domain.article.update({ input: { id: "art_1", approvedAt: null }, actor: author });
+    const r = await domain.article.update({ input: { ...unchanged, id: "art_1", approvedAt: null }, actor: author });
     expect(open(Result.unwrap(r).persistable).next.approvedAt).toBeNull();
   });
 
   test("入力にある項目だけを検証する", async () => {
     const { domain } = setup();
-    const r = await domain.article.update({ input: { id: "art_1", slug: "" }, actor: author });
+    const r = await domain.article.update({ input: { ...unchanged, id: "art_1", slug: "" }, actor: author });
     expect(Result.unwrapError(r)).toMatchObject({ step: "input", error: { issues: [{ path: ["slug"] }] } });
   });
 
   test("既存の値がなければ load で失敗する", async () => {
     const { domain } = setup({ existing: null });
-    const r = await domain.article.update({ input: { id: "art_9", slug: "x" }, actor: author });
+    const r = await domain.article.update({ input: { ...unchanged, id: "art_9", slug: "x" }, actor: author });
     expect(Result.unwrapError(r)).toEqual({ step: "load", error: "ARTICLE_NOT_FOUND" });
   });
 
   test("when が値の変化を見て rule を当てる", async () => {
     const { domain } = setup();
-    const byAuthor = await domain.article.update({ input: { id: "art_1", status: "PUBLISHED" }, actor: author });
+    const byAuthor = await domain.article.update({
+      input: { ...unchanged, id: "art_1", status: "PUBLISHED" },
+      actor: author,
+    });
     expect(Result.unwrapError(byAuthor)).toEqual({ step: "publishByReviewer", error: "NOT_REVIEWER" });
     const back = setup({ existing: { ...draft, status: "PUBLISHED" } });
-    const archived = await back.domain.article.update({ input: { id: "art_1", status: "DRAFT" }, actor: author });
+    const archived = await back.domain.article.update({
+      input: { ...unchanged, id: "art_1", status: "DRAFT" },
+      actor: author,
+    });
     expect(Result.unwrapError(archived)).toEqual({
       step: "allowedStatusTransition",
       error: "STATUS_CHANGE_NOT_ALLOWED",
     });
-    const locked = await back.domain.article.update({ input: { id: "art_1", slug: "other" }, actor: author });
+    const locked = await back.domain.article.update({
+      input: { ...unchanged, id: "art_1", slug: "other" },
+      actor: author,
+    });
     expect(Result.unwrapError(locked)).toEqual({
       step: "slugChangeAfterPublishByAdmin",
       error: "SLUG_LOCKED",
     });
     const admin = await back.domain.article.update({
-      input: { id: "art_1", slug: "other" },
+      input: { ...unchanged, id: "art_1", slug: "other" },
       actor: { ...author, role: "ADMIN" },
     });
     expect(Result.isSuccess(admin)).toBe(true);
   });
 
-  test("作成後に変えられない項目", async () => {
+  test("作成後に変えられない項目は、既存と同じ値でも update の入力に書けない", async () => {
     const { domain } = setup();
-    const r = await domain.article.update({ input: { id: "art_1", authorId: "usr_other" }, actor: author });
+    const r = await domain.article.update({
+      // @ts-expect-error 型付きのコードからは書けない。型のない入力から来た場合を確かめる
+      input: { ...unchanged, id: "art_1", authorId: "usr_author" },
+      actor: author,
+    });
     expect(Result.unwrapError(r)).toEqual({
-      step: "immutable",
-      error: { code: "IMMUTABLE_FIELD_CHANGED", field: "authorId" },
+      step: "input",
+      error: { issues: [{ message: "field is immutable after creation: authorId", path: ["authorId"] }] },
     });
   });
 });
@@ -198,17 +223,21 @@ describe("update", () => {
 describe("upsert", () => {
   test("id がなければ作成、あれば更新", async () => {
     const { domain } = setup();
-    const created = open(Result.unwrap(await domain.article.upsert({ input: newArticle, actor: author })).persistable);
+    const created = open(
+      Result.unwrap(await domain.article.upsert({ input: { ...newArticle, id: CREATE_NEW }, actor: author }))
+        .persistable,
+    );
     expect(created.pre).toBeNull();
     const updated = open(
-      Result.unwrap(await domain.article.upsert({ input: { id: "art_1", slug: "s" }, actor: author })).persistable,
+      Result.unwrap(await domain.article.upsert({ input: { ...unchanged, id: "art_1", slug: "s" }, actor: author }))
+        .persistable,
     );
     expect(updated.pre).toEqual(draft);
   });
 
   test("id があって見つからなければ load で失敗する", async () => {
     const { domain } = setup({ existing: null });
-    const r = await domain.article.upsert({ input: { ...newArticle, id: "art_9" }, actor: author });
+    const r = await domain.article.upsert({ input: { ...unchanged, id: "art_9", slug: "s" }, actor: author });
     expect(Result.unwrapError(r)).toEqual({ step: "load", error: "ARTICLE_NOT_FOUND" });
   });
 });
@@ -248,19 +277,24 @@ describe("イベント", () => {
   test("公開したときだけ、封をした値と並べてイベントを返す", async () => {
     const { domain } = setup();
     const published = Result.unwrap(
-      await domain.article.update({ input: { id: "art_1", status: "PUBLISHED" }, actor: reviewer }),
+      await domain.article.update({ input: { ...unchanged, id: "art_1", status: "PUBLISHED" }, actor: reviewer }),
     );
     expect(published.events).toEqual([
       { type: "ARTICLE_PUBLISHED", articleId: "art_1", reviewerId: "usr_reviewer", publishedBy: "usr_reviewer" },
     ]);
     expect(open(published.persistable).next.status).toBe("PUBLISHED");
-    const edited = Result.unwrap(await domain.article.update({ input: { id: "art_1", slug: "other" }, actor: author }));
+    const edited = Result.unwrap(
+      await domain.article.update({ input: { ...unchanged, id: "art_1", slug: "other" }, actor: author }),
+    );
     expect(edited.events).toEqual([]);
   });
 
   test("rule で失敗すれば、イベントも返さない", async () => {
     const { domain } = setup({ blog: { ...openBlog, acceptsPosts: false } });
-    const r = await domain.article.update({ input: { id: "art_1", status: "PUBLISHED" }, actor: reviewer });
+    const r = await domain.article.update({
+      input: { ...unchanged, id: "art_1", status: "PUBLISHED" },
+      actor: reviewer,
+    });
     expect(Result.unwrapError(r)).toEqual({ step: "blogAcceptsPosts", error: "BLOG_CLOSED" });
   });
 

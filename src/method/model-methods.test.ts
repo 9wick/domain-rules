@@ -17,6 +17,7 @@ import {
 import { open } from "./seal.ts";
 import { Context } from "../port/provider.ts";
 import { invocationOf } from "../port/invocation.ts";
+import { CREATE_NEW, NO_UPDATE } from "../shared/undefined-meanings.ts";
 
 type Operator = { readonly name: string };
 type Stored = { id: string; tenantId: string; n: number };
@@ -136,7 +137,7 @@ describe("update", () => {
     const { ctx, loadItem } = contextWith(() => Result.succeed(stored));
     const { rules, seen } = recordingSave();
     const update = updateMethod(item, loadItem, rules)(ctx);
-    await update({ input: { id: "i1", tenantId: "t1" }, actor: operator });
+    await update({ input: { id: "i1", tenantId: "t1", n: NO_UPDATE }, actor: operator });
     await update({ input: { id: "i1", tenantId: "t1", n: stored.n }, actor: operator });
     expect(seen.map((s) => [s.input, s.next])).toEqual([
       [{ id: "i1", tenantId: "t1" }, stored],
@@ -169,7 +170,9 @@ describe("update", () => {
   test("取得ステップの失敗は、そのまま load の失敗になる", async () => {
     const missing = contextWith(() => Result.fail("MISSING"));
     const update = updateMethod(item, missing.loadItem, recordingSave().rules)(missing.ctx);
-    expect(Result.unwrapError(await update({ input: { id: "i9", tenantId: "t1" }, actor: operator }))).toEqual({
+    expect(
+      Result.unwrapError(await update({ input: { id: "i9", tenantId: "t1", n: NO_UPDATE }, actor: operator })),
+    ).toEqual({
       step: "load",
       error: "MISSING",
     });
@@ -206,6 +209,66 @@ describe("update", () => {
   });
 });
 
+type Post = { id: string; tenantId: string; n: number; code: string };
+const post = defineModel<Operator>()({
+  name: "post",
+  schema: {
+    key: v.object({ id: v.optional(v.string()), tenantId: v.string() }),
+    value: v.object({ n: v.number(), code: v.string() }),
+    persisted: v.object({ id: v.string(), tenantId: v.string(), n: v.number(), code: v.string() }),
+    immutableFields: ["code"],
+  },
+});
+const storedPost: Post = { ...stored, code: "c1" };
+const loadPost = (calls: string[]): LoadRun<Key, Operator, Post, LoadError> => ({
+  run: async ({ input }) => (calls.push(input.id), Result.succeed(storedPost)),
+});
+const ctx: BindCtx = { invocation: () => invocationOf(new Context([]), 0) };
+const passThrough = (
+  code?: string,
+): SaveRun<Post, Key & { n: number; code: string }, Post, Operator, Operator, never, never> => ({
+  run: async (s) =>
+    Result.succeed({
+      state: { next: { ...s.next, id: s.next.id ?? "new", code: code ?? s.next.code }, actor: s.actor },
+      events: [],
+    }),
+});
+
+describe("作成のあとに変えられない項目", () => {
+  test("update の入力にあれば、既存と同じ値でも取得の前に input で失敗する", async () => {
+    const calls: string[] = [];
+    const update = updateMethod(post, loadPost(calls), passThrough())(ctx);
+    const input: object = { id: "i1", tenantId: "t1", code: "c1" };
+    // @ts-expect-error 型付きのコードからは書けない。型のない入力から来た場合を確かめる
+    const r = await update({ input, actor: operator });
+    expect(Result.unwrapError(r)).toEqual({
+      step: "input",
+      error: { issues: [{ message: "field is immutable after creation: code", path: ["code"] }] },
+    });
+    expect(calls).toEqual([]);
+  });
+
+  test("作成では書け、更新では既存の値のまま残る", async () => {
+    const created = await createMethod(post, passThrough())(ctx)({
+      input: { tenantId: "t1", n: 1, code: "c9" },
+      actor: operator,
+    });
+    expect(open(Result.unwrap(created).persistable).next.code).toBe("c9");
+    const updated = await updateMethod(post, loadPost([]), passThrough())(ctx)({
+      input: { id: "i1", tenantId: "t1", n: 2 },
+      actor: operator,
+    });
+    expect(open(Result.unwrap(updated).persistable).next).toEqual({ ...storedPost, n: 2 });
+  });
+
+  test("rule が更新で書き換えたら、domain のコードの誤りなので Panic にする", async () => {
+    const update = updateMethod(post, loadPost([]), passThrough("changed"))(ctx);
+    await expect(update({ input: { id: "i1", tenantId: "t1", n: 2 }, actor: operator })).rejects.toThrow(
+      "post: rules changed fields immutable after creation: code",
+    );
+  });
+});
+
 describe("項目をまたぐ検証", () => {
   type Range = { id: string; from: number; to: number };
   type RangeValue = { id?: string | undefined } & { from: number; to: number };
@@ -238,7 +301,7 @@ describe("項目をまたぐ検証", () => {
     const create = createMethod(ranged, passThrough)({ invocation: () => invocationOf(new Context([]), 0) });
     const created = await create({ input: { from: 9, to: 5 }, actor: operator });
     // 差分の from だけを変えても、既存の to と重ねた値で確かめる
-    const updated = await setup().update({ input: { id: "r1", from: 9 }, actor: operator });
+    const updated = await setup().update({ input: { id: "r1", from: 9, to: NO_UPDATE }, actor: operator });
     expect([Result.unwrapError(created), Result.unwrapError(updated)]).toMatchObject([
       { step: "input", error: { issues: [{ message: "from は to 以下" }] } },
       { step: "input", error: { issues: [{ message: "from は to 以下" }] } },
@@ -246,7 +309,7 @@ describe("項目をまたぐ検証", () => {
   });
 
   test("重ねた値が schema を満たせば、既存の値を引き継いで通る", async () => {
-    const r = await setup().update({ input: { id: "r1", from: 3 }, actor: operator });
+    const r = await setup().update({ input: { id: "r1", from: 3, to: NO_UPDATE }, actor: operator });
     expect(open(Result.unwrap(r).persistable).next).toEqual({ id: "r1", from: 3, to: 5 });
   });
 
@@ -264,7 +327,9 @@ describe("upsert", () => {
     const { ctx, calls, loadItem } = contextWith(() => Result.succeed(stored));
     const upsert = upsertMethod(item, loadItem, recordingSave().rules)(ctx);
     expect(
-      open(Result.unwrap(await upsert({ input: { tenantId: "t1", n: 1 }, actor: operator })).persistable).pre,
+      open(
+        Result.unwrap(await upsert({ input: { id: CREATE_NEW, tenantId: "t1", n: 1 }, actor: operator })).persistable,
+      ).pre,
     ).toBeNull();
     expect(
       open(Result.unwrap(await upsert({ input: { id: "i1", tenantId: "t1", n: 2 }, actor: operator })).persistable).pre,
@@ -341,10 +406,10 @@ describe("Zod の schema", () => {
 
   test("update は差分の項目を shape の項目の schema で検証し、既存の値と重ねた値に refine をかける", async () => {
     const update = updateMethod(ranged, find, passThrough)(ctx);
-    const passed = await update({ input: { id: "r1", from: 3 }, actor: operator });
+    const passed = await update({ input: { id: "r1", from: 3, to: NO_UPDATE }, actor: operator });
     // @ts-expect-error 型に合わない入力を渡したときの実行時の振る舞いを確かめる
     const badField = await update({ input: { id: "r1", from: "x" }, actor: operator });
-    const crossed = await update({ input: { id: "r1", from: 9 }, actor: operator });
+    const crossed = await update({ input: { id: "r1", from: 9, to: NO_UPDATE }, actor: operator });
     expect(open(Result.unwrap(passed).persistable).next).toEqual({ id: "r1", from: 3, to: 5 });
     expect([Result.unwrapError(badField), Result.unwrapError(crossed)]).toMatchObject([
       { step: "input", error: { issues: [{ path: ["from"] }] } },

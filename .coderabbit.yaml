@@ -1,0 +1,72 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+language: ja-JP
+
+reviews:
+  profile: chill
+  # main の ruleset は承認 1 件を必須にしている。作者が `@coderabbitai approve` で自分の PR を通せないようにする
+  auto_approvals:
+    enabled: true
+    allow_author_approval: false
+  high_level_summary: true
+  poem: false
+  in_progress_fortune: false
+  review_status: true
+  collapse_walkthrough: true
+  sequence_diagrams: false
+  auto_review:
+    enabled: true
+    drafts: false
+  path_filters:
+    - "!pnpm-lock.yaml"
+    - "!dist/**"
+  path_instructions:
+    - path: "src/**/*.ts"
+      instructions: |
+        公開ライブラリの実装。次を重点的に見る。
+        - 公開 API(src/index.ts から export されるもの)の型や振る舞いの変更が破壊的変更にあたるか。あたるなら PR タイトルに `!` があるか
+        - 失敗は throw ではなく Result で表しているか。型アサーションや型述語で型を騙していないか
+        - 利用者が型引数を書かずに済む推論が保たれているか
+        lint で検出できる書き方の指摘(any、as、非 null アサーションなど)は CI が止めるので繰り返さない。
+    - path: "src/**/*.{test,test-d}.ts"
+      instructions: |
+        テストは実装の詳細ではなく公開 API の契約を確かめているか。型の契約は expectTypeOf や
+        説明付きの ts-expect-error で確かめているか。mock は最小限か。
+    - path: "test/**/*.ts"
+      instructions: |
+        利用者の書き方で公開 API を通しているか。README の例と食い違っていないか。
+    - path: "{README.md,docs/**/*.md}"
+      instructions: |
+        コード例が現在の公開 API と型で一致しているか。挙動の説明が実装と食い違っていないか。
+    - path: ".github/workflows/**"
+      instructions: |
+        公開リポジトリのワークフロー。外部の action は commit SHA で固定しているか、permissions は最小か、
+        fork からの PR で secrets や書き込み権限が使われる経路(pull_request_target など)がないかを確認する。
+  tools:
+    # lint と型検査は CI(vp check)が設定どおりに実行するので、設定を共有しない重複の指摘を出さない
+    oxc:
+      enabled: false
+    biome:
+      enabled: false
+    eslint:
+      enabled: false
+    actionlint:
+      enabled: true
+    zizmor:
+      enabled: true
+    shellcheck:
+      enabled: true
+    gitleaks:
+      enabled: true
+    markdownlint:
+      enabled: false
+    languagetool:
+      enabled: false
+
+knowledge_base:
+  code_guidelines:
+    enabled: true
+    filePatterns:
+      - "docs/design.md"
+
+chat:
+  auto_reply: true

@@ -11,6 +11,7 @@ import { port } from "../port/port.ts";
 import { modelRules, type ModelRules } from "./model-rules.ts";
 import { Context } from "../port/provider.ts";
 import { invocationOf } from "../port/invocation.ts";
+import { CREATE_NEW, NO_UPDATE } from "../shared/undefined-meanings.ts";
 
 type Operator = { readonly name: string };
 
@@ -44,7 +45,7 @@ test("メソッドの actor は domain の actor の型で、線路が昇格さ�
     .save(ruleset(promote).add(assignId))
     .resolveIn({ invocation: () => invocationOf(new Context([]), 0) });
   expectTypeOf(update).parameter(0).toHaveProperty("actor").toEqualTypeOf<Operator>();
-  const r = await update({ input: { id: "i1" }, actor: { name: "op" } });
+  const r = await update({ input: { id: "i1", n: NO_UPDATE }, actor: { name: "op" } });
   if (Result.isSuccess(r)) {
     expectTypeOf(open(r.value.persistable).actor).not.toBeNever();
     expectTypeOf(open(r.value.persistable).actor).toExtend<Operator & { readonly member: true }>();
@@ -96,7 +97,7 @@ test("fetch は検証した key と、domain の actor を受け取る。key の
   // @ts-expect-error tenantId は key なので、update でも省略できない
   void update({ input: { id: "r1", n: 1 }, actor: { name: "op" } });
   // value は変える項目だけを渡せる
-  void update({ input: { id: "r1", tenantId: "t1" }, actor: { name: "op" } });
+  void update({ input: { id: "r1", tenantId: "t1", n: NO_UPDATE }, actor: { name: "op" } });
   // @ts-expect-error delete も key で対象を決める
   void remove({ input: { id: "r1" }, actor: { name: "op" } });
   // @ts-expect-error delete は value を受け取らない
@@ -107,7 +108,7 @@ test("load の失敗は、fetch が返した失敗を load の失敗として持
   const { update } = loaded()
     .save(save)
     .resolveIn({ invocation: () => invocationOf(new Context([]), 0) });
-  const r = await update({ input: { id: "i1" }, actor: { name: "op" } });
+  const r = await update({ input: { id: "i1", n: NO_UPDATE }, actor: { name: "op" } });
   if (Result.isFailure(r) && r.error.step === "load") expectTypeOf(r.error.error).toEqualTypeOf<"MISSING">();
 });
 
@@ -201,4 +202,58 @@ test("value の schema が自分の出力を受け付けないと、update を�
   modelRules(stamped).save(ruleset(keepId));
   // delete だけでも書ける
   withLoad.delete(ruleset(alwaysAllow));
+});
+
+const post = defineModel<Operator>()({
+  name: "post",
+  schema: {
+    key: v.object({ id: v.optional(v.string()) }),
+    value: v.object({ slug: v.string(), title: v.string() }),
+    persisted: v.object({ id: v.string(), slug: v.string(), title: v.string() }),
+    immutableFields: ["slug"],
+  },
+});
+const findPost = port("findPost").of<(id: string) => { id: string; slug: string; title: string }, "MISSING">();
+const postAssignId = rule(post.onSave, {
+  id: "assignId",
+  description: "id を付ける",
+  when: always,
+  check: ({ pre }) => Result.succeed({ next: { id: pre?.id ?? "new" } }),
+});
+const postMethods = () =>
+  modelRules(post)
+    .load({ requires: { findPost }, fetch: ({ input }, { findPost }) => findPost(input.id) })
+    .save(ruleset(postAssignId))
+    .resolveIn({ invocation: () => invocationOf(new Context([]), 0) });
+
+test("作成のあとに変えられない項目は、update と upsert の更新では書けず、作成では書ける", () => {
+  const { create, update, upsert } = postMethods();
+  void create({ input: { slug: "s", title: "t" }, actor: { name: "op" } });
+  void update({ input: { id: "p1", title: "t" }, actor: { name: "op" } });
+  // @ts-expect-error update では書けない
+  void update({ input: { id: "p1", slug: "s", title: NO_UPDATE }, actor: { name: "op" } });
+  const full = { id: "p1", slug: "s", title: "t" };
+  // @ts-expect-error その項目を持つ変数を渡しても書けない
+  void update({ input: full, actor: { name: "op" } });
+  void upsert({ input: { id: CREATE_NEW, slug: "s", title: "t" }, actor: { name: "op" } });
+  void upsert({ input: { id: "p1", title: "t" }, actor: { name: "op" } });
+  // @ts-expect-error upsert でも key と一緒には書けない
+  void upsert({ input: { id: "p1", slug: "s", title: "t" }, actor: { name: "op" } });
+  // @ts-expect-error 変数を渡しても同じ
+  void upsert({ input: full, actor: { name: "op" } });
+});
+
+test("作成のあとに変えられない項目には、value にあって値で比べられる項目だけを書ける", () => {
+  const schema = {
+    key: v.object({ id: v.optional(v.string()) }),
+    value: v.object({ slug: v.string(), tags: v.array(v.string()) }),
+    persisted: v.object({ id: v.string(), slug: v.string(), tags: v.array(v.string()) }),
+  };
+  defineModel<Operator>()({ name: "a", schema: { ...schema, immutableFields: ["slug"] } });
+  // @ts-expect-error value にない項目
+  defineModel<Operator>()({ name: "b", schema: { ...schema, immutableFields: ["slugg"] } });
+  // @ts-expect-error key の項目は、もともと update で変えられない
+  defineModel<Operator>()({ name: "c", schema: { ...schema, immutableFields: ["id"] } });
+  // @ts-expect-error 配列の項目は Object.is で比べられない
+  defineModel<Operator>()({ name: "d", schema: { ...schema, immutableFields: ["tags"] } });
 });

@@ -1,9 +1,18 @@
 import * as Result from "../shared/result.ts";
+import { Panic } from "../shared/panic.ts";
 import type { TrackKind } from "../definition/track.ts";
 import type { Invocation } from "../port/invocation.ts";
 import type { AnyPort, PortNames, Ports } from "../port/port.ts";
 import type { Rule } from "./rule.ts";
-import { describeWhen, type Check, type IsAlways, type WhenDescription, type WhenParam } from "./when/when.ts";
+import { evaluate, type RuntimeFacts } from "./when/shape.ts";
+import {
+  describeWhen,
+  type Check,
+  type IsAlways,
+  type ShapeOf,
+  type WhenDescription,
+  type WhenParam,
+} from "./when/when.ts";
 
 // rule が状態に重ねる型。何も返さない check は状態を変えない。当たらないこともある rule では、重ねない場合も残る
 type Lift<V> = [V] extends [object] ? V : unknown;
@@ -28,6 +37,19 @@ type NarrowGuard<S, O> = [O] extends [object]
   : unknown;
 
 export type StepFailure<I, E> = { readonly step: I; readonly error: E };
+
+// rule が next に書きうる項目。pre を返す rule は、比べる元の値を変えるので、どの項目も変わりうるものとして扱う
+type WritesOf<V> =
+  | (V extends { readonly next: infer N } ? keyof N & string : never)
+  | (V extends { readonly pre: unknown } ? string : never);
+
+// 線路に並べた rule の記録。呼び出し方から当たらない rule を見分け、その失敗を型から外すのに使う
+export type RuleEntry<I, Sh, E, Wr> = {
+  readonly id: I;
+  readonly shape: Sh;
+  readonly error: StepFailure<I, E>;
+  readonly writes: Wr;
+};
 
 export type PlannedRule = {
   readonly id: string;
@@ -58,11 +80,58 @@ export type RunState<In, D, E, Ev> = <X extends In>(
   invocation: Invocation,
 ) => Promise<Result.Result<{ readonly state: X & D; readonly events: readonly Ev[] }, E>>;
 
+// ここまでの rule が実際に変えた next の項目。pre を変えた rule があれば all
+type Written = ReadonlySet<string> | "all";
+type Traced<In, D, E, Ev> = <X extends In>(
+  s: X,
+  invocation: Invocation,
+) => Promise<Result.Result<{ readonly state: X & D; readonly events: readonly Ev[]; readonly written: Written }, E>>;
+
+const entryOf = (o: unknown, key: string): unknown =>
+  typeof o === "object" && o !== null ? new Map(Object.entries(o)).get(key) : undefined;
+const nextField = (s: unknown, f: string): unknown => entryOf(entryOf(s, "next"), f);
+
+// rule の前後の状態を比べ、変わった項目を足す
+const addWritten = (written: Written, before: unknown, after: unknown): Written => {
+  if (written === "all" || !Object.is(entryOf(before, "pre"), entryOf(after, "pre"))) return "all";
+  const next = entryOf(after, "next");
+  const fields = typeof next === "object" && next !== null ? Object.keys(next) : [];
+  const changed = fields.filter((f) => !Object.is(nextField(before, f), nextField(after, f)));
+  return changed.length === 0 ? written : new Set([...written, ...changed]);
+};
+
+const factsOf = (s: unknown, written: Written): RuntimeFacts => {
+  const input = entryOf(s, "input");
+  return {
+    created: entryOf(s, "pre") === null,
+    given: (f) => typeof input === "object" && input !== null && Object.hasOwn(input, f),
+    written: (f) => written === "all" || written.has(f),
+  };
+};
+
+// 呼び出し方から当たらないと判定した rule が失敗したなら、メソッドの型から外した失敗が実際に起きたことになる。
+// 型を信じた利用者の分岐をすり抜けさせないよう、ライブラリの不具合として止める
+const assertReachable = (id: string, when: WhenDescription, s: unknown, written: Written): void => {
+  if (evaluate(when, factsOf(s, written)) === "no") {
+    throw new Panic(`rule "${id}" failed although its when cannot hold for this call`);
+  }
+};
+
 // rule を先頭から順に当てる線路。rule を足すたびに、前の rule が作った状態の型を次の rule が受け取れるかを型で確かめる。
 // 状態は、開始の状態に rule が重ねた型 D を足したもの。開始の状態の型は走らせる側が決め、そのまま最後まで残る
-export class Ruleset<K extends TrackKind, T extends string, In extends {}, D, E, PN extends string, Ev = never> {
+// X は並べた rule の記録 RuleEntry を並べた順に持つ
+export class Ruleset<
+  K extends TrackKind,
+  T extends string,
+  In extends {},
+  D,
+  E,
+  PN extends string,
+  Ev = never,
+  X extends readonly unknown[] = [],
+> {
   declare readonly [portNames]: PN;
-  declare readonly [rulesetTypes]: { readonly delta: D; readonly error: E; readonly events: Ev };
+  declare readonly [rulesetTypes]: { readonly delta: D; readonly error: E; readonly events: Ev; readonly entries: X };
   // 開始の状態の型。走らせる側の開始の状態がこの型に代入できるかを、引数の型として確かめる
   declare readonly [startState]: (s: In) => void;
   readonly kind = "ruleset";
@@ -71,9 +140,11 @@ export class Ruleset<K extends TrackKind, T extends string, In extends {}, D, E,
   readonly run: RunState<In, D, E, Ev>;
 
   readonly #steps: readonly Step[];
+  readonly #traced: Traced<In, D, E, Ev>;
 
-  constructor(steps: readonly Step[], run: RunState<In, D, E, Ev>) {
+  constructor(steps: readonly Step[], traced: Traced<In, D, E, Ev>) {
     this.#steps = steps;
+    this.#traced = traced;
     this.plan = steps.map((s) => ({
       id: s.id,
       description: s.description,
@@ -81,7 +152,10 @@ export class Ruleset<K extends TrackKind, T extends string, In extends {}, D, E,
       ports: s.ports.map((p) => p.name),
     }));
     this.ports = steps.flatMap((s) => s.ports);
-    this.run = run;
+    this.run = async (s, invocation) => {
+      const r = await traced(s, invocation);
+      return r.type === "Failure" ? r : Result.succeed({ state: r.value.state, events: r.value.events });
+    };
     Object.freeze(this);
   }
 
@@ -90,25 +164,51 @@ export class Ruleset<K extends TrackKind, T extends string, In extends {}, D, E,
       NarrowGuard<In & D, V> & {
         readonly when: { readonly step: Stepper<In & D, V, StepFailure<I, E2>, Delta<V, W>> };
       },
-  ): Ruleset<K, T, In, D & Delta<V, W>, E | StepFailure<I, E2>, PN | PortNames<P>, Ev | Ev2> {
-    const previous = this.run;
+  ): Ruleset<
+    K,
+    T,
+    In,
+    D & Delta<V, W>,
+    E | StepFailure<I, E2>,
+    PN | PortNames<P>,
+    Ev | Ev2,
+    [...X, RuleEntry<I, ShapeOf<W>, E2, WritesOf<V>>]
+  > {
+    const previous = this.#traced;
     // r.when.step は、rule が付けた step と when 自身の step の交差型になる。add で確かめた型の方で呼ぶ
     const step: Stepper<In & D, V, StepFailure<I, E2>, Delta<V, W>> = r.when.step;
     const { event } = r;
-    return new Ruleset<K, T, In, D & Delta<V, W>, E | StepFailure<I, E2>, PN | PortNames<P>, Ev | Ev2>(
-      [...this.#steps, { id: r.id, description: r.description, when: describeWhen(r.when), ports: r.ports }],
-      async <X extends In>(s0: X, invocation: Invocation) => {
+    const when = describeWhen(r.when);
+    return new Ruleset<
+      K,
+      T,
+      In,
+      D & Delta<V, W>,
+      E | StepFailure<I, E2>,
+      PN | PortNames<P>,
+      Ev | Ev2,
+      [...X, RuleEntry<I, ShapeOf<W>, E2, WritesOf<V>>]
+    >(
+      [...this.#steps, { id: r.id, description: r.description, when, ports: r.ports }],
+      async <S extends In>(s0: S, invocation: Invocation) => {
         const prev = await previous(s0, invocation);
         if (prev.type === "Failure") return prev;
-        const { state, events } = prev.value;
+        const { state, events, written } = prev.value;
         const out = await step(state, async (s) => {
           const checked = await r.run(s, invocation);
           return checked.type === "Failure" ? Result.fail({ step: r.id, error: checked.error }) : checked;
         });
-        if (out.type === "Failure") return out;
+        if (out.type === "Failure") {
+          assertReachable(r.id, when, state, written);
+          return out;
+        }
         // when は同期で状態だけを見るので、step が check を呼んだかどうかと同じ答えになる
         const emitted: readonly (Ev | Ev2)[] = event !== undefined && r.when(state) ? [event(state)] : [];
-        return Result.succeed({ state: out.value, events: [...events, ...emitted] });
+        return Result.succeed({
+          state: out.value,
+          events: [...events, ...emitted],
+          written: addWritten(written, state, out.value),
+        });
       },
     );
   }
@@ -130,24 +230,20 @@ const start = <
       readonly when: { readonly step: Stepper<S & {}, V, StepFailure<I, E2>, Delta<V, W>> };
     },
 ) =>
-  new Ruleset<K, T, S & {}, unknown, never, never>([], async (s) => Result.succeed({ state: s, events: [] })).add<
-    I,
-    W,
-    V,
-    E2,
-    P,
-    Ev2
-  >(first);
+  new Ruleset<K, T, S & {}, unknown, never, never>([], async (s) =>
+    Result.succeed({ state: s, events: [], written: new Set<string>() }),
+  ).add<I, W, V, E2, P, Ev2>(first);
 
 // 先頭の rule が受け取る状態から線路を始める
 export const ruleset = start;
 
 // 線路を走らせるのに要る部分。rule を足す add を含めないので、開始の状態の型だけで代入できるかが決まる
 export type RunnableRuleset<In extends {}, D, E, PN extends string, Ev = never> = Omit<
-  Ruleset<TrackKind, string, In, D, E, PN, Ev>,
+  Ruleset<TrackKind, string, In, D, E, PN, Ev, readonly unknown[]>,
   "add" | "kind"
 >;
 export type RulesetOut<R> = R extends { readonly [rulesetTypes]: { readonly delta: infer D } } ? D : never;
 export type RulesetError<R> = R extends { readonly [rulesetTypes]: { readonly error: infer E } } ? E : never;
+export type RulesetEntries<R> = R extends { readonly [rulesetTypes]: { readonly entries: infer X } } ? X : never;
 export type RulesetEvents<R> = R extends { readonly [rulesetTypes]: { readonly events: infer Ev } } ? Ev : never;
 export type RulesetPorts<R> = R extends { readonly [portNames]: infer PN } ? PN : never;
