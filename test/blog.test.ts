@@ -78,10 +78,9 @@ const newArticle = {
 } as const;
 
 // 更新で指定しない項目。指定する項目だけを後ろで上書きする
+// blogId と authorId は作成のあとに変えられないので、update の入力に書かない
 const unchanged = {
-  blogId: NO_UPDATE,
   status: NO_UPDATE,
-  authorId: NO_UPDATE,
   reviewerId: NO_UPDATE,
   slug: NO_UPDATE,
   publishAt: NO_UPDATE,
@@ -207,15 +206,16 @@ describe("update", () => {
     expect(Result.isSuccess(admin)).toBe(true);
   });
 
-  test("作成後に変えられない項目", async () => {
+  test("作成後に変えられない項目は、既存と同じ値でも update の入力に書けない", async () => {
     const { domain } = setup();
     const r = await domain.article.update({
-      input: { ...unchanged, id: "art_1", authorId: "usr_other" },
+      // @ts-expect-error 型付きのコードからは書けない。型のない入力から来た場合を確かめる
+      input: { ...unchanged, id: "art_1", authorId: "usr_author" },
       actor: author,
     });
     expect(Result.unwrapError(r)).toEqual({
-      step: "immutable",
-      error: { code: "IMMUTABLE_FIELD_CHANGED", field: "authorId" },
+      step: "input",
+      error: { issues: [{ message: "field is immutable after creation: authorId", path: ["authorId"] }] },
     });
   });
 });

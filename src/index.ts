@@ -3,7 +3,7 @@ export type { Model, Persisted, Value } from "./definition/model.ts";
 export { clock, type Clock } from "./port/clock.ts";
 export { cached, port, type Port } from "./port/port.ts";
 export { provide, type Provider } from "./port/provider.ts";
-export { alwaysAllow, defaultFields, immutable } from "./pipeline/builtin-rules.ts";
+export { alwaysAllow, defaultFields } from "./pipeline/builtin-rules.ts";
 export { emit } from "./pipeline/emit.ts";
 export { rule, type Rule } from "./pipeline/rule.ts";
 export { ruleset, type PlannedRule, type Ruleset } from "./pipeline/ruleset.ts";

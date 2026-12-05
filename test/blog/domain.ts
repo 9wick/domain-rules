@@ -9,7 +9,6 @@ import {
   defaultFields,
   domainDefinitionKit,
   emit,
-  immutable,
   modelRules,
   next,
   NO_CONDITION,
@@ -78,6 +77,7 @@ export const article = model({
       blogId: BlogIdExistedSchema,
       reviewerId: UserIdExistedSchema,
     }),
+    immutableFields: ["blogId", "authorId"],
   },
 });
 
@@ -184,8 +184,6 @@ export const onlyDraftIsDeletable = rule(article.onDelete, {
   when: not(pre(isDraft)),
   check: () => Result.fail("NOT_DRAFT"),
 });
-
-export const articleImmutableFields = immutable(article.onSave, ["blogId", "authorId"]);
 
 export const reviewerExists = rule(article.onSave, {
   id: "reviewerExists",
@@ -299,7 +297,6 @@ export const articleRules = modelRules(article)
     ruleset(memberCanSave)
       .add(articleDefaults)
       .add(statusChangesAreAllowed)
-      .add(articleImmutableFields)
       .add(blogExists)
       .add(reviewerExists)
       .add(authorIsNotReviewer)

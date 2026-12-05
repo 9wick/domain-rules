@@ -77,6 +77,7 @@ export const article = model({
       blogId: BlogIdExistedSchema,
       reviewerId: UserIdExistedSchema,
     }),
+    immutableFields: ["blogId", "authorId"], // 作成のあとに変えられない value の項目
   },
 });
 
@@ -90,9 +91,15 @@ export type ExistingArticle = Omit<Article, "id"> & { id: ArticleIdExisted }; //
   - key と value に同じ項目は書けません（`model` が型エラーになります）。
   - value スキーマでは値を検証するだけにして、変換することは推奨しません（入力の型と出力の型を同じにします）。value に渡された値は「この値で保存してほしい」という要求なので、ここで書き換えると、保存されるものが要求と違ってしまいます。前後の空白の除去や、JSON で届いた文字列から `Date` への復元のような整形が必要なら、value に渡す前の境界（プレゼン層や usecase 層など）で行ってください。こうしておくと、`.load()` で読んだ値をそのまま `.save()` に渡しても同じスキーマを通ります。
   - それでも value スキーマで変換する場合、更新では既存の値から引き継いだ変換後の値もこのスキーマに通ることに注意してください。`update` を作るモデル（`.load()` の後に `.save()` を書くモデル）では、スキーマが変換後の値もそのまま受け付けないと `.save()` が型エラーになります。型が変わらない変換（`trim` など）は、変換後の値にもう一度かけても同じ値になるものにしてください。
+- **`schema.immutableFields`**: 作成のあとに変えられない value の項目の名前を並べます（省略できます）。key の項目と同じく、`update` と `upsert` の更新ではこの項目を入力に書けません。
+  - 型付きのコードでは、書くと型エラーになります。その項目を持つ変数を渡したときや、`upsert` で key と一緒に書いたときも同じです。
+  - 型のない入力（HTTP の body など）にこの項目があれば、既存の値と同じでも、`load` の前に `input` の失敗になります（`{ message: "field is immutable after creation: authorId", path: ["authorId"] }`）。全項目を送ってくるフォームは、送る前にこの項目を除いてください。
+  - 書けるのは value にあって、値で比べられる（`Object.is` で比べられる）項目だけです。key の項目は、もともと `update` で変えられないので書きません。
+  - 保存の線路の rule が更新でこの項目を書き換えると、domain のコードの誤りとして `Panic` になります。
+  - 「公開したあとは slug を変えられない」のように条件つきで固定するときは、`rule` で書き、失敗の値も利用者が決めます。
 - **`schema.persisted`**: 永続化時の型を決めるためのスキーマです。key と value より強い型（存在確認済み Brand 型など）を持たせられます。ライブラリはこのスキーマで実行時の検証を行いません（未確認の入力に Brand が付くのを防ぐため）。保存パイプラインの終端で `next` がこの型になっていることをコンパイル時に検査します。
 - **検証の順番**: 各操作で key と value がどこで検証され、`persisted` の型になるまでの流れは [入力が永続化の型になるまで](#入力が永続化の型になるまで) を参照してください。
-- **既定値**: key と value の `v.optional` には既定値を書けません（`model` が型エラーになります）。作成時に `USE_DEFAULT` と書いた項目の値は、[`defaultFields`](#組み込みヘルパー-immutable--defaultfields--alwaysallow) で入れます。
+- **既定値**: key と value の `v.optional` には既定値を書けません（`model` が型エラーになります）。作成時に `USE_DEFAULT` と書いた項目の値は、[`defaultFields`](#組み込みヘルパー-defaultfields--alwaysallow) で入れます。
 - **`id` の扱い**: `model` 自身は `id` の取得や採番を行いません。既存レコードの取得は `modelRules(...).load({ requires, fetch })` に書き、新規 ID の採番も他のフィールドと同様にルールで型を昇格させます。
 
 ---
@@ -229,24 +236,9 @@ export const uniqueSlugInBlog = rule(article.onSave, {
 - 失敗の型は、`yield*` した port の失敗と、最後に返した `Result` の失敗を合わせたものになります。
 - 失敗で止まるときは generator を閉じるので、関数の中の `finally` や `using` の後始末は走ります。
 
-### 組み込みヘルパー (`immutable` / `defaultFields` / `alwaysAllow`)
+### 組み込みヘルパー (`defaultFields` / `alwaysAllow`)
 
-よく使われるパターンのヘルパーが用意されています。
-
-```ts
-import { immutable } from "domain-rules";
-
-// 作成後に変更不可なフィールドを禁止する
-export const articleImmutableFields = immutable(article.onSave, ["blogId", "authorId"]);
-```
-
-`immutable` が返すルールの `id` は指定した項目によらず既定で `"immutable"`、`description` は `"fields immutable after creation: blogId, authorId"` になり、更新時に該当フィールドが変わると `{ code: "IMMUTABLE_FIELD_CHANGED", field: "blogId" }` で失敗します。
-
-同じ線路に `immutable` を複数置いて、失敗の `step` でも区別したいときは、第 3 引数で `id` を変えられます。
-
-```ts
-export const slugIsFixed = immutable(article.onSave, ["slug"], { id: "slugIsFixed" });
-```
+よく使われるパターンのヘルパーが用意されています。作成のあとに変えられない項目は、ヘルパーではなく [`schema.immutableFields`](#モデルを定義する-model) に書きます。
 
 `defaultFields` は、作成時に `USE_DEFAULT` と書いた項目に既定値を入れます。値は固定値か、状態 `s`（`pre` / `next` / `input` / `actor` / `now`）から値を作る関数で書きます。
 
@@ -265,7 +257,7 @@ export const articleDefaults = defaultFields(article.onSave, {
 - 既定値の網羅は強制しません。省略できる項目に誰も値を入れなければ、保存パイプラインの終端の `persisted` の型検査で型エラーになります。
 - `when` は `always` です。通ったあとのルールは、指定した項目に値がある型で受け取れます。失敗はしません。
 - port は受け取りません。採番のように port が要る値は、`rule` で書きます（[`id` と `actor` の昇格例](#id-と-actor-の昇格例) を参照）。時刻は `s.now` を使います。
-- `id` は既定で `"defaultFields"`、`description` は `"defaults for fields omitted on create: status, approvedAt, slug"` です。同じ線路に複数置くときは、`immutable` と同じく第 3 引数の `{ id }` で変えます。
+- `id` は既定で `"defaultFields"`、`description` は `"defaults for fields omitted on create: status, approvedAt, slug"` です。同じ線路に複数置くときは、第 3 引数の `{ id }` で変えます。
 
 条件なしで削除を許可するモデルには、`.delete(ruleset(alwaysAllow))` を指定できます。`alwaysAllow` の `id` は `"alwaysAllow"` です。
 
@@ -284,7 +276,7 @@ export const isPublished = (a: ArticleValue) => a.status === "PUBLISHED";
 export const isApproved = (a: ArticleValue) => a.approvedAt !== null;
 ```
 
-`schema.value` で省略可能にした項目の既定値は、[`defaultFields`](#組み込みヘルパー-immutable--defaultfields--alwaysallow) で入れます。そのあとのルールは `.assuming<...>()` で、既定値が入った状態を前提にします。
+`schema.value` で省略可能にした項目の既定値は、[`defaultFields`](#組み込みヘルパー-defaultfields--alwaysallow) で入れます。そのあとのルールは `.assuming<...>()` で、既定値が入った状態を前提にします。
 
 ```ts
 type Defaulted = { readonly next: { readonly status: ArticleStatus; readonly approvedAt: number | null } };
@@ -318,7 +310,7 @@ export const statusChangesAreAllowed = rule(savedWithDefaults, { ... });
 - `onCreate`・`changed`・`given` と、それを `and`・`or`・`not` で組み合わせた条件は、呼び出し方（どの項目を `NO_UPDATE` にしたかなど）から当たらないと分かれば、そのルールの失敗がメソッドの型から外れます（[呼び出し方による失敗の絞り込み](#呼び出し方による失敗の絞り込み) を参照）。値を見る `next`・`pre`・`actor` やカスタム条件関数は、型から外れません。
 - `changed` は値の変化を、`given` は「その項目に値を書いた（`NO_UPDATE` などの意思ではなく）」という呼び出し側の意思を見ます。既存値と同じ値を指定したとき、`changed` は偽、`given` は真です。「未設定のときだけ設定できる」のように、同じ値での指定も弾きたいルールには `given` を使います。
 - `actor` 述語の第 2 引数（状態 `s`）は型推論できないため、参照する場合は上記のように型注釈を書きます。
-- `changed` の変化判定および `immutable` の比較は `Object.is` で行います。そのため指定できるのは、値が文字列・数値・BigInt・真偽値・symbol・`null`・`undefined` の項目だけです。配列や object（`Date` を含む）の項目を指定すると型エラーになります。中身が同じでも別参照なら「変化した」と判定され、誤って当たったり失敗したりするためです。配列の変化を条件にするときは、何を変化とみなすか（順番を区別するか、要素をどう対応づけるかなど）を `pre(述語)` と `next(述語)` や `check` の中で書いてください。複数フィールドにまたがる条件も、`pre(述語)` と `next(述語)` を `and` 等で組み合わせて書きます。
+- `changed` の変化判定は `Object.is` で行います。そのため指定できるのは、値が文字列・数値・BigInt・真偽値・symbol・`null`・`undefined` の項目だけです。配列や object（`Date` を含む）の項目を指定すると型エラーになります。中身が同じでも別参照なら「変化した」と判定され、誤って当たったり失敗したりするためです。配列の変化を条件にするときは、何を変化とみなすか（順番を区別するか、要素をどう対応づけるかなど）を `pre(述語)` と `next(述語)` や `check` の中で書いてください。複数フィールドにまたがる条件も、`pre(述語)` と `next(述語)` を `and` 等で組み合わせて書きます。
 - `when` には `{ kind: "changed", ... }` のようなメタデータが付与され、`plan()` で構造を可視化できます。手書きの関数にも `describe("公開済みの記事", (s) => ...)` で説明を付けられます。
 
 ### `actor` 条件は `when` と `check` のどちらに書くか
@@ -444,7 +436,6 @@ export const articleRules = modelRules(article)
     ruleset(memberCanSave)
       .add(articleDefaults)
       .add(statusChangesAreAllowed)
-      .add(articleImmutableFields)
       .add(blogExists)
       .add(reviewerExists)
       .add(authorIsNotReviewer)
@@ -699,22 +690,21 @@ const saved = await Result.pipe(
 
 ### 入力の書き方 (`NO_UPDATE` / `USE_DEFAULT` / `CREATE_NEW`)
 
-入力には、モデルのすべての項目を書きます。値を書かない項目には、`undefined` を渡したり項目を省いたりせず、意思の名前を書きます。名前の値は symbol なので、`undefined` や省略は型エラーになります。
+入力には、モデルのすべての項目を書きます（`update` では [`schema.immutableFields`](#モデルを定義する-model) の項目を除きます）。値を書かない項目には、`undefined` を渡したり項目を省いたりせず、意思の名前を書きます。名前の値は symbol なので、`undefined` や省略は型エラーになります。
 
-| 名前          | 書く場所                  | 意味                                                                                                    |
-| ------------- | ------------------------- | ------------------------------------------------------------------------------------------------------- |
-| `NO_UPDATE`   | `update` の value の項目  | 既存の値を変えない                                                                                      |
-| `USE_DEFAULT` | `create` の省略できる項目 | 値は既定に任せる（[`defaultFields`](#組み込みヘルパー-immutable--defaultfields--alwaysallow) で入れる） |
-| `CREATE_NEW`  | `upsert` の `id`          | 新しく作る                                                                                              |
+| 名前          | 書く場所                  | 意味                                                                                         |
+| ------------- | ------------------------- | -------------------------------------------------------------------------------------------- |
+| `NO_UPDATE`   | `update` の value の項目  | 既存の値を変えない                                                                           |
+| `USE_DEFAULT` | `create` の省略できる項目 | 値は既定に任せる（[`defaultFields`](#組み込みヘルパー-defaultfields--alwaysallow) で入れる） |
+| `CREATE_NEW`  | `upsert` の `id`          | 新しく作る                                                                                   |
 
 ```ts
 import { CREATE_NEW, NO_UPDATE, USE_DEFAULT } from "domain-rules";
 
 // 更新で変えない項目。変える項目だけを後ろで上書きする
+// blogId と authorId は schema.immutableFields なので、update には書かない
 export const articleUnchanged = {
-  blogId: NO_UPDATE,
   status: NO_UPDATE,
-  authorId: NO_UPDATE,
   reviewerId: NO_UPDATE,
   slug: NO_UPDATE,
   publishAt: NO_UPDATE,
@@ -751,7 +741,7 @@ await domain.article.upsert({ input: { ...newArticle, id: CREATE_NEW }, actor })
 | 5   | `seal` / `output` | 保存・削除は検証済みラッパーを生成。アクションは `output` で結果を組み立てる。溜めたイベントと組にして返す | なし                                   |
 
 - **`create`**: `load` をスキップします（`pre` は `null`）。`input` では key と value をそれぞれのスキーマ全体で検証し、両方の問題をまとめて返します。`id` やスキーマにない未知のキーがあると失敗します。
-- **`update`**: 全 5 ステップを実行します。`input` では key をスキーマ全体で、value の差分を入力に含まれた項目だけ各項目のスキーマで検証します（未知のキーがあれば失敗します）。不正な入力は、ここで `load` の前に失敗します。`load` の `fetch` には key だけを渡します。`merge` の後に、重ねた値を value のスキーマ全体で検証し、項目をまたぐ検証に違反していれば `input` の失敗を返します。
+- **`update`**: 全 5 ステップを実行します。`input` では key をスキーマ全体で、value の差分を入力に含まれた項目だけ各項目のスキーマで検証します（未知のキーや、`schema.immutableFields` の項目があれば失敗します）。不正な入力は、ここで `load` の前に失敗します。`load` の `fetch` には key だけを渡します。`merge` の後に、重ねた値を value のスキーマ全体で検証し、項目をまたぐ検証に違反していれば `input` の失敗を返します。
 - **`upsert`**: `input.id` が `CREATE_NEW` なら `create`、id なら `update` と同じステップを実行します。
 - **`delete`**: `merge` をスキップします（`next` は `null`）。`input` では key をスキーマ全体で検証します。value の項目や未知のキーがあれば失敗します。
 - **`decide`**: `load` と `merge` をスキップします。`input` ではアクションの入力スキーマ全体で検証します。
@@ -819,12 +809,12 @@ type Failure =
 
 ### 呼び出し方による失敗の絞り込み
 
-1 つのルールセットを作成・編集・公開などのすべての呼び出しが通りますが、`create`・`update`・`upsert` の失敗の型には、その呼び出し方で当たりうるルールの失敗だけが入ります。たとえば status だけを変える公開では、`immutable(article.onSave, ["blogId", "authorId"])` や `changed("slug")` を条件にしたルールは当たらないので、その `step` は型に入りません。
+1 つのルールセットを作成・編集・公開などのすべての呼び出しが通りますが、`create`・`update`・`upsert` の失敗の型には、その呼び出し方で当たりうるルールの失敗だけが入ります。たとえば status だけを変える公開では、`changed("slug")` や `changed("publishAt")` を条件にしたルールは当たらないので、その `step` は型に入りません。
 
 ```ts
 const r = await domain.article.update({ input: { ...articleUnchanged, id, status: "PUBLISHED" }, actor });
 if (Result.isFailure(r)) {
-  r.error.step; // "immutable" や "uniqueSlug" は入らない。"publishByReviewer" などは残る
+  r.error.step; // "uniqueSlug" は入らない。"publishByReviewer" などは残る
 }
 ```
 

@@ -25,8 +25,6 @@ describe("型", () => {
       input: {
         id: "art_1",
         status: "PUBLISHED",
-        blogId: NO_UPDATE,
-        authorId: NO_UPDATE,
         reviewerId: NO_UPDATE,
         slug: NO_UPDATE,
         publishAt: NO_UPDATE,
@@ -35,7 +33,7 @@ describe("型", () => {
       actor: { id: v.parse(UserIdSchema, "usr_1"), role: "MEMBER" },
     });
     if (Result.isFailure(r)) {
-      // status だけを指定した呼び出しでは、ほかの項目の変化を条件にした rule(immutable や slug・publishAt の rule)は当たらない。
+      // status だけを指定した呼び出しでは、ほかの項目の変化を条件にした rule(slug・publishAt の rule)は当たらない。
       // reviewerId は手前の reviewerExists が next に書くので、reviewerChangeByAuthor は残る
       expectTypeOf(r.error.step).toEqualTypeOf<
         | "input"
