@@ -3,7 +3,10 @@ language: ja-JP
 
 reviews:
   profile: chill
-  request_changes_workflow: false
+  # main の ruleset は承認 1 件を必須にしている。作者が `@coderabbitai approve` で自分の PR を通せないようにする
+  auto_approvals:
+    enabled: true
+    allow_author_approval: false
   high_level_summary: true
   poem: false
   in_progress_fortune: false
@@ -13,8 +16,6 @@ reviews:
   auto_review:
     enabled: true
     drafts: false
-    # release ブランチ宛ての PR はリリースのバージョンと notes だけを扱うので、main 宛てだけをレビューする
-    base_branches: ["main"]
   path_filters:
     - "!pnpm-lock.yaml"
     - "!dist/**"
