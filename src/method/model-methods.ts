@@ -85,10 +85,11 @@ export type CreateMethod<
   E,
   Ev,
   Es = readonly unknown[],
+  As = never,
 > = <const In extends CreateInput<KI, VI>>(
   args: Args<Exact<In, CreateInput<KI, VI>>, Act>,
 ) => Result.ResultAsync<
-  Saved<Persistable<Model<N, KI, KO, VI, VO, P, Act, IF>, "create", P, A>, Ev>,
+  Saved<Persistable<Model<N, KI, KO, VI, VO, P, Act, IF>, "create", P, A, As>, Ev>,
   InputFailure | ReachableFailure<Es, E, CreateFacts<In>>
 >;
 export type UpdateMethod<
@@ -106,10 +107,11 @@ export type UpdateMethod<
   LE,
   Ev,
   Es = readonly unknown[],
+  As = never,
 > = <const In extends UpdateInput<KI, VI, IF>>(
   args: Args<Exact<In, UpdateInput<KI, VI, IF>>, Act>,
 ) => Result.ResultAsync<
-  Saved<Persistable<Model<N, KI, KO, VI, VO, P, Act, IF>, "update", Pre, A>, Ev>,
+  Saved<Persistable<Model<N, KI, KO, VI, VO, P, Act, IF>, "update", Pre, A, As>, Ev>,
   InputFailure | LoadFailureOf<LE> | ReachableFailure<Es, E, UpdateFacts<In>>
 >;
 export type UpsertMethod<
@@ -127,16 +129,17 @@ export type UpsertMethod<
   LE,
   Ev,
   Es = readonly unknown[],
+  As = never,
 > = <const In extends UpsertInput<KI, VI, IF>>(
   args: Args<Exact<In, UpsertInput<KI, VI, IF>>, Act>,
 ) => Result.ResultAsync<
-  Saved<Persistable<Model<N, KI, KO, VI, VO, P, Act, IF>, "create" | "update", Pre, A>, Ev>,
+  Saved<Persistable<Model<N, KI, KO, VI, VO, P, Act, IF>, "create" | "update", Pre, A, As>, Ev>,
   InputFailure | LoadFailureOf<LE> | ReachableFailure<Es, E, UpsertFacts<In>>
 >;
-export type DeleteMethod<N extends string, KI, KO, VI, VO, P, Act, IF extends string, Pre, A, E, LE, Ev> = (
+export type DeleteMethod<N extends string, KI, KO, VI, VO, P, Act, IF extends string, Pre, A, E, LE, Ev, As = never> = (
   args: Args<WithId<KI>, Act>,
 ) => Result.ResultAsync<
-  Removed<Deletable<Model<N, KI, KO, VI, VO, P, Act, IF>, Pre, A>, Ev>,
+  Removed<Deletable<Model<N, KI, KO, VI, VO, P, Act, IF>, Pre, A, As>, Ev>,
   InputFailure | LoadFailureOf<LE> | E
 >;
 
@@ -206,7 +209,8 @@ const createIn = async <N extends string, KI, KO, VI, VO, P, Act, IF extends str
   const issues = failedIssues(unknown, k, v);
   if (issues.length > 0 || k.type === "Failure" || v.type === "Failure") return Result.fail(inputFailure(issues));
   const next: ValueOf<KO, VO> = { ...k.value, ...v.value };
-  const r = await saveWith(rules, ctx.invocation(), null, next, next, actor);
+  const inv = ctx.invocation();
+  const r = await saveWith(rules, inv, null, next, next, actor);
   if (r.type === "Failure") return r;
   return Result.succeed({
     persistable: seal<
@@ -214,7 +218,7 @@ const createIn = async <N extends string, KI, KO, VI, VO, P, Act, IF extends str
       N,
       "create",
       { readonly pre: null; readonly next: Readonly<P>; readonly actor: A }
-    >({ pre: null, ...r.value.sealed }),
+    >({ pre: null, ...r.value.sealed }, inv.assertions),
     events: r.value.events,
   });
 };
@@ -297,16 +301,16 @@ const updateIn = async <
       N,
       "update",
       { readonly pre: Readonly<Pre>; readonly next: Readonly<P>; readonly actor: A }
-    >({ pre: Object.freeze({ ...pre }), ...r.value.sealed }),
+    >({ pre: Object.freeze({ ...pre }), ...r.value.sealed }, inv.assertions),
     events: r.value.events,
   });
 };
 
 export const createMethod =
-  <N extends string, KI, KO, VI, VO, P, Act, IF extends string, A, E, Ev, Es>(
+  <N extends string, KI, KO, VI, VO, P, Act, IF extends string, A, E, Ev, Es, As = never>(
     model: Model<N, KI, KO, VI, VO, P, Act, IF>,
     rules: SaveRun<never, ValueOf<KO, VO>, P, Act, A, E, Ev>,
-  ): ((ctx: BindCtx) => CreateMethod<N, KI, KO, VI, VO, P, Act, IF, A, E, Ev, Es>) =>
+  ): ((ctx: BindCtx) => CreateMethod<N, KI, KO, VI, VO, P, Act, IF, A, E, Ev, Es, As>) =>
   (ctx) =>
   async ({ input, actor }) =>
     reachable(await createIn(ctx, model, rules, input, actor));
@@ -327,11 +331,12 @@ export const updateMethod =
     E,
     Ev,
     Es,
+    As = never,
   >(
     model: Model<N, KI, KO, VI, VO, P, Act, IF>,
     load: LoadRun<KO, Act, Pre, LE>,
     rules: SaveRun<Pre, ValueOf<KO, VO>, P, Act, A, E, Ev>,
-  ): ((ctx: BindCtx) => UpdateMethod<N, KI, KO, VI, VO, P, Act, IF, Pre, A, E, LE, Ev, Es>) =>
+  ): ((ctx: BindCtx) => UpdateMethod<N, KI, KO, VI, VO, P, Act, IF, Pre, A, E, LE, Ev, Es, As>) =>
   (ctx) =>
   async ({ input, actor }) =>
     reachable(await updateIn(ctx, model, load, rules, input, actor));
@@ -353,11 +358,12 @@ export const upsertMethod =
     E,
     Ev,
     Es,
+    As = never,
   >(
     model: Model<N, KI, KO, VI, VO, P, Act, IF>,
     load: LoadRun<KO, Act, Pre, LE>,
     rules: SaveRun<Pre, ValueOf<KO, VO>, P, Act, A, E, Ev>,
-  ): ((ctx: BindCtx) => UpsertMethod<N, KI, KO, VI, VO, P, Act, IF, Pre, A, E, LE, Ev, Es>) =>
+  ): ((ctx: BindCtx) => UpsertMethod<N, KI, KO, VI, VO, P, Act, IF, Pre, A, E, LE, Ev, Es, As>) =>
   (ctx) =>
   async ({ input, actor }) => {
     const fields: State = input;
@@ -383,11 +389,12 @@ export const deleteMethod =
     A,
     E,
     Ev,
+    As = never,
   >(
     model: Model<N, KI, KO, VI, VO, P, Act, IF>,
     load: LoadRun<KO, Act, Pre, LE>,
     rules: DeleteRun<Pre, KO, Act, A, E, Ev>,
-  ): ((ctx: BindCtx) => DeleteMethod<N, KI, KO, VI, VO, P, Act, IF, Pre, A, E, LE, Ev>) =>
+  ): ((ctx: BindCtx) => DeleteMethod<N, KI, KO, VI, VO, P, Act, IF, Pre, A, E, LE, Ev, As>) =>
   (ctx) =>
   async ({ input, actor }) => {
     const { key } = model.schema;
@@ -405,10 +412,13 @@ export const deleteMethod =
     const r = await rules.run({ pre, next: null, input: Object.freeze({ ...keyed }), actor, now: inv.now }, inv);
     if (r.type === "Failure") return r;
     return Result.succeed({
-      deletable: seal<"deletable", N, "delete", { readonly pre: Readonly<Pre>; readonly actor: A }>({
-        pre: Object.freeze({ ...pre }),
-        actor: r.value.state.actor,
-      }),
+      deletable: seal<"deletable", N, "delete", { readonly pre: Readonly<Pre>; readonly actor: A }>(
+        {
+          pre: Object.freeze({ ...pre }),
+          actor: r.value.state.actor,
+        },
+        inv.assertions,
+      ),
       events: Object.freeze([...r.value.events]),
     });
   };
