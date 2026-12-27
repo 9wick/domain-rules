@@ -2,7 +2,7 @@ import * as Result from "../shared/result.ts";
 import { Panic } from "../shared/panic.ts";
 import type { TrackKind } from "../definition/track.ts";
 import type { Invocation } from "../port/invocation.ts";
-import type { AnyPort, PortNames, Ports } from "../port/port.ts";
+import type { AnyPort, AssertionsOf, PortNames, Ports } from "../port/port.ts";
 import type { Rule } from "./rule.ts";
 import { evaluate, type RuntimeFacts } from "./when/shape.ts";
 import {
@@ -129,9 +129,16 @@ export class Ruleset<
   PN extends string,
   Ev = never,
   X extends readonly unknown[] = [],
+  As = never,
 > {
   declare readonly [portNames]: PN;
-  declare readonly [rulesetTypes]: { readonly delta: D; readonly error: E; readonly events: Ev; readonly entries: X };
+  declare readonly [rulesetTypes]: {
+    readonly delta: D;
+    readonly error: E;
+    readonly events: Ev;
+    readonly entries: X;
+    readonly assertions: As;
+  };
   // 開始の状態の型。走らせる側の開始の状態がこの型に代入できるかを、引数の型として確かめる
   declare readonly [startState]: (s: In) => void;
   readonly kind = "ruleset";
@@ -172,7 +179,8 @@ export class Ruleset<
     E | StepFailure<I, E2>,
     PN | PortNames<P>,
     Ev | Ev2,
-    [...X, RuleEntry<I, ShapeOf<W>, E2, WritesOf<V>>]
+    [...X, RuleEntry<I, ShapeOf<W>, E2, WritesOf<V>>],
+    As | AssertionsOf<P>
   > {
     const previous = this.#traced;
     // r.when.step は、rule が付けた step と when 自身の step の交差型になる。add で確かめた型の方で呼ぶ
@@ -187,7 +195,8 @@ export class Ruleset<
       E | StepFailure<I, E2>,
       PN | PortNames<P>,
       Ev | Ev2,
-      [...X, RuleEntry<I, ShapeOf<W>, E2, WritesOf<V>>]
+      [...X, RuleEntry<I, ShapeOf<W>, E2, WritesOf<V>>],
+      As | AssertionsOf<P>
     >(
       [...this.#steps, { id: r.id, description: r.description, when, ports: r.ports }],
       async <S extends In>(s0: S, invocation: Invocation) => {
@@ -238,8 +247,8 @@ const start = <
 export const ruleset = start;
 
 // 線路を走らせるのに要る部分。rule を足す add を含めないので、開始の状態の型だけで代入できるかが決まる
-export type RunnableRuleset<In extends {}, D, E, PN extends string, Ev = never> = Omit<
-  Ruleset<TrackKind, string, In, D, E, PN, Ev, readonly unknown[]>,
+export type RunnableRuleset<In extends {}, D, E, PN extends string, Ev = never, As = unknown> = Omit<
+  Ruleset<TrackKind, string, In, D, E, PN, Ev, readonly unknown[], As>,
   "add" | "kind"
 >;
 export type RulesetOut<R> = R extends { readonly [rulesetTypes]: { readonly delta: infer D } } ? D : never;
@@ -247,3 +256,7 @@ export type RulesetError<R> = R extends { readonly [rulesetTypes]: { readonly er
 export type RulesetEntries<R> = R extends { readonly [rulesetTypes]: { readonly entries: infer X } } ? X : never;
 export type RulesetEvents<R> = R extends { readonly [rulesetTypes]: { readonly events: infer Ev } } ? Ev : never;
 export type RulesetPorts<R> = R extends { readonly [portNames]: infer PN } ? PN : never;
+
+export type RulesetAssertions<R> = R extends { readonly [rulesetTypes]: { readonly assertions: infer As } }
+  ? As
+  : never;

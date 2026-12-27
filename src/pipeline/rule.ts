@@ -80,3 +80,5 @@ export function rule<
     run,
   });
 }
+
+export type RulePorts<R> = R extends { readonly [rulePorts]?: infer P } ? P : never;

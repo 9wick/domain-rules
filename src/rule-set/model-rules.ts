@@ -20,13 +20,14 @@ import type {
   PlannedRule,
   portNames,
   RulesetEntries,
+  RulesetAssertions,
   RulesetError,
   RulesetEvents,
   RulesetOut,
   RunnableRuleset,
   RulesetPorts,
 } from "../pipeline/ruleset.ts";
-import type { AnyPort, NoPorts, PortNames } from "../port/port.ts";
+import type { AnyPort, AssertionsOf, NoPorts, PortNames } from "../port/port.ts";
 import type { Invocation } from "../port/invocation.ts";
 
 type ActorOf<S> = S extends { readonly actor: infer A } ? A : never;
@@ -160,9 +161,9 @@ export class ModelRulesStart<N extends string, KI, KO, VI, VO, P, Act, IF extend
   >(
     this: ModelRulesStart<N, KI, O, VI, VO, P, Act, IF>,
     def: LoadDef<O, Act, Q, R, Pre, LE> & KeyHasId<O>,
-  ): ModelRulesLoaded<N, KI, O, VI, VO, P, Act, IF, Pre, LE, PortNames<Q>, {}> {
+  ): ModelRulesLoaded<N, KI, O, VI, VO, P, Act, IF, Pre, LE, PortNames<Q>, {}, AssertionsOf<Q>> {
     const requires: Q = getOrEmpty<"requires", Q & StrictRecord<Q>>(def, "requires");
-    return new ModelRulesLoaded<N, KI, O, VI, VO, P, Act, IF, Pre, LE, PortNames<Q>, {}>(
+    return new ModelRulesLoaded<N, KI, O, VI, VO, P, Act, IF, Pre, LE, PortNames<Q>, {}, AssertionsOf<Q>>(
       this.model,
       loadRun<O, Act, Q, R, Pre, LE>(def, requires),
       { load: { ports: Object.values(requires) } },
@@ -192,10 +193,13 @@ export class ModelRulesStart<N extends string, KI, KO, VI, VO, P, Act, IF extend
       SaveRun<never, NoInfer<ValueOf<KO, VO>>, NoInfer<P>, NoInfer<Act>, NoInfer<SA>, NoInfer<SE>, NoInfer<SV>>,
   ): ModelRulesDone<
     N,
-    { readonly create: CreateMethod<N, KI, KO, VI, VO, P, Act, IF, SA, SE, SV, SX> },
+    { readonly create: CreateMethod<N, KI, KO, VI, VO, P, Act, IF, SA, SE, SV, SX, RulesetAssertions<Save>> },
     RulesetPorts<Save>
   > {
-    const create = createMethod<N, KI, KO, VI, VO, P, Act, IF, SA, SE, SV, SX>(this.model, rules);
+    const create = createMethod<N, KI, KO, VI, VO, P, Act, IF, SA, SE, SV, SX, RulesetAssertions<Save>>(
+      this.model,
+      rules,
+    );
     return new ModelRulesDone(this.name, { save: rules }, (ctx: BindCtx) => Object.freeze({ create: create(ctx) }));
   }
 }
@@ -214,6 +218,7 @@ export class ModelRulesLoaded<
   LE,
   PN extends string,
   Ms,
+  LoadAs,
 > implements ModelRules<N, Ms, PN> {
   declare readonly [portNames]: PN;
   readonly kind = "modelRules";
@@ -254,7 +259,7 @@ export class ModelRulesLoaded<
     SV = RulesetEvents<Save>,
     SX = RulesetEntries<Save>,
   >(
-    this: ModelRulesLoaded<N, KI, KO, VI, VO, P, Act, IF, Pre, LE, PN, Ms & { readonly create?: never }>,
+    this: ModelRulesLoaded<N, KI, KO, VI, VO, P, Act, IF, Pre, LE, PN, Ms & { readonly create?: never }, LoadAs>,
     rules: Save &
       PersistedGuard<
         Model<N, KI, KO, VI, VO, P, Act, IF>,
@@ -264,9 +269,18 @@ export class ModelRulesLoaded<
       SaveRun<NoInfer<Pre>, NoInfer<ValueOf<KO, VO>>, NoInfer<P>, NoInfer<Act>, NoInfer<SA>, NoInfer<SE>, NoInfer<SV>>,
   ) {
     const { model, load, resolveIn } = this;
-    const create = createMethod<N, KI, KO, VI, VO, P, Act, IF, SA, SE, SV, SX>(model, rules);
-    const update = updateMethod<N, KI, KO, VI, VO, P, Act, IF, Pre, LE, SA, SE, SV, SX>(model, load, rules);
-    const upsert = upsertMethod<N, KI, KO, VI, VO, P, Act, IF, Pre, LE, SA, SE, SV, SX>(model, load, rules);
+    const create = createMethod<N, KI, KO, VI, VO, P, Act, IF, SA, SE, SV, SX, RulesetAssertions<Save>>(model, rules);
+    type UpdateAssertions = LoadAs | RulesetAssertions<Save>;
+    const update = updateMethod<N, KI, KO, VI, VO, P, Act, IF, Pre, LE, SA, SE, SV, SX, UpdateAssertions>(
+      model,
+      load,
+      rules,
+    );
+    const upsert = upsertMethod<N, KI, KO, VI, VO, P, Act, IF, Pre, LE, SA, SE, SV, SX, UpdateAssertions>(
+      model,
+      load,
+      rules,
+    );
     return new ModelRulesLoaded<
       N,
       KI,
@@ -279,7 +293,8 @@ export class ModelRulesLoaded<
       Pre,
       LE,
       PN | RulesetPorts<Save>,
-      ReturnType<typeof methods>
+      ReturnType<typeof methods>,
+      LoadAs
     >(model, load, { ...this.#parts, save: rules }, methods);
     function methods(ctx: BindCtx) {
       return Object.freeze({ ...resolveIn(ctx), create: create(ctx), update: update(ctx), upsert: upsert(ctx) });
@@ -298,11 +313,15 @@ export class ModelRulesLoaded<
     DE = RulesetError<Del>,
     DV = RulesetEvents<Del>,
   >(
-    this: ModelRulesLoaded<N, KI, KO, VI, VO, P, Act, IF, Pre, LE, PN, Ms & { readonly delete?: never }>,
+    this: ModelRulesLoaded<N, KI, KO, VI, VO, P, Act, IF, Pre, LE, PN, Ms & { readonly delete?: never }, LoadAs>,
     rules: Del & DeleteRun<NoInfer<Pre>, NoInfer<KO>, NoInfer<Act>, NoInfer<DA>, NoInfer<DE>, NoInfer<DV>>,
   ) {
     const { model, load, resolveIn } = this;
-    const remove = deleteMethod<N, KI, KO, VI, VO, P, Act, IF, Pre, LE, DA, DE, DV>(model, load, rules);
+    const remove = deleteMethod<N, KI, KO, VI, VO, P, Act, IF, Pre, LE, DA, DE, DV, LoadAs | RulesetAssertions<Del>>(
+      model,
+      load,
+      rules,
+    );
     return new ModelRulesLoaded<
       N,
       KI,
@@ -315,7 +334,8 @@ export class ModelRulesLoaded<
       Pre,
       LE,
       PN | RulesetPorts<Del>,
-      ReturnType<typeof methods>
+      ReturnType<typeof methods>,
+      LoadAs
     >(model, load, { ...this.#parts, delete: rules }, methods);
     function methods(ctx: BindCtx) {
       return Object.freeze({ ...resolveIn(ctx), delete: remove(ctx) });

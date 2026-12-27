@@ -837,7 +837,7 @@ if (Result.isFailure(r)) {
 
 ## 検証済みの値を取り出す (`open`)
 
-`Persistable` / `Deletable` / `Decision` は、パイプラインを通過したことを証明する不透明（opaque）なオブジェクトです。メソッドの成功の値の `persistable` / `deletable` / `decision` に入っており、中身は `open()` でのみ取り出せます（`open(r.value.persistable)`）。並んで返る `events` は封をしていないデータで、`open()` は要りません。
+`Persistable` / `Deletable` / `Decision` は、パイプラインを通過したことを証明する不透明（opaque）なオブジェクトです。メソッドの成功の値の `persistable` / `deletable` / `decision` に入っており、中身は `open()` で取り出せます。関連レコードの値を確認する場合は [`openChecked()`](#関連レコードの値を確認する) を使います。並んで返る `events` は封をしていないデータで、`open()` は要りません。
 
 ```ts
 import { open } from "domain-rules";
@@ -997,6 +997,47 @@ export const articleRepository = {
 ```
 
 行ロックで直列にしたいときは、検証と保存を同じトランザクションの中で行い、port もそのトランザクションで読むようにします（[複数のレコードをまとめて更新する](#複数のレコードをまとめて更新する) の `articleDomainIn` を参照）。
+
+### 関連レコードの値を確認する
+
+ブログが投稿を受け付けていることを確認したあと、記事を保存するまでに受付が停止するかもしれません。ルールの `requires` で `assertUnchanged` を指定すると、実際に取得した値が保存時の確認対象になります。`check` と `provide` の書き方は変わりません。
+
+```ts
+import { assertUnchanged, assertedValue, cached, openChecked, port, type DomainAssertion } from "domain-rules";
+
+type Blog = { id: string; acceptsPosts: boolean };
+const findBlog = cached(port("findBlog").of<(id: string) => Blog | null, InfraError>());
+const requires = { findBlog: assertUnchanged(findBlog) };
+```
+
+`DomainAssertion<typeof domain>` は、指定した port と取得時の値の組を表すユニオン型です。上の例だけなら `{ readonly port: typeof findBlog; readonly value: Blog }` になります。`domain` のほか、個別の rule、ruleset、modelRules、actionRules の戻り値からも型を取り出せます。
+
+リポジトリでは `openChecked` で各条件を確認します。`assertedValue` は `assertUnchanged` に渡した port と参照が一致したときだけ、その port の戻り値を返します。同名でも別の port なら `undefined` です。
+
+```ts
+const save = async (tx: Tx, p: Persistable<typeof article>) => {
+  const opened = await openChecked(p, async (assertion) => {
+    const blog = assertedValue(assertion, findBlog);
+    if (blog === undefined) return Result.fail("UNKNOWN_ASSERTION");
+    const locked = await tx.blog.lockMatching(blog.id, blog.acceptsPosts);
+    if (Result.isFailure(locked)) return locked;
+    return locked.value === 1 ? Result.succeed() : Result.fail("CONFLICT");
+  });
+  if (Result.isFailure(opened)) return opened;
+  return tx.article.save(opened.value);
+};
+```
+
+PostgreSQL で `lockMatching` が実行する SQL の例です。一致した行数を返し、[行ロック](https://www.postgresql.org/docs/current/explicit-locking.html#LOCKING-ROWS)で確認後の更新や削除を防ぎます。確認、記事の保存、イベント記録を同じトランザクションで行い、失敗時はロールバックします。
+
+```sql
+SELECT id FROM blogs WHERE id = $1 AND accepts_posts = $2 FOR SHARE
+```
+
+- `id` や `version` は必須ではありません。この例では受付状態が一度変わって元に戻っても保存できます。途中の更新も検出する場合は、取得時の値に更新のたびに変わる `version` を含めて比較します。
+- 戻り値には [`structuredClone`](https://developer.mozilla.org/en-US/docs/Web/API/Window/structuredClone) で複製できる単一のデータレコードを使います。関数や独自のクラスに依存する値は対象外です。キャッシュで同じ結果を再利用した場合は 1 回、別々に取得した場合は取得ごとに確認します。
+- `Persistable`、`Deletable`、`Decision` に前提条件があるとき、通常の `open` は誤用として `Panic` になります。`openChecked` は呼ぶたびに各条件を確認し、最初の失敗を返します。条件がなければそのまま成功します。
+- `null` は記録しません。不在や検索結果の件数は保証できません。合計人数に上限があるなら、予約と同時に予約枠の人数と版を更新し、予約枠の更新自体にも楽観ロックをかけます。
 
 ### 複数のレコードをまとめて更新する
 

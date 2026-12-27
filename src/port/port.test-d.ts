@@ -1,6 +1,6 @@
 import { Result } from "@praha/byethrow";
 import { expectTypeOf, test } from "vite-plus/test";
-import { cached, port, type Port, type PortArgs, type PortError, type PortValue } from "./port.ts";
+import { cached, port, assertUnchanged, type Port, type PortArgs, type PortError, type PortValue } from "./port.ts";
 
 test("port の型から、引数・成功の値・失敗の型を引ける", () => {
   const find = port("find").of<(id: string) => number | null, "DOWN">();
@@ -32,4 +32,13 @@ test("cached にできるのは、値で比べられる引数だけを取る por
   cached(port("byQuery").of<(q: { readonly id: string }) => number>());
   // @ts-expect-error 配列の引数も同じ
   cached(port("byIds").of<(ids: readonly string[]) => number>());
+});
+
+test("assertUnchanged は id や version のないレコードも受け取り、元の port の型を保つ", () => {
+  const find = port("find").of<(id: bigint) => { capacity: number } | null, "DOWN">();
+  const checked = cached(assertUnchanged(find));
+  expectTypeOf<PortValue<typeof checked>>().toEqualTypeOf<{ capacity: number } | null>();
+  expectTypeOf<PortError<typeof checked>>().toEqualTypeOf<"DOWN">();
+  // @ts-expect-error 検索結果の集合は保証できない
+  assertUnchanged(port("list").of<() => { id: string; version: number }[]>());
 });
