@@ -27,6 +27,8 @@ test("port を広い型に代入して、宣言と違う型の実装を登録す
 });
 
 test("cached にできるのは、値で比べられる引数だけを取る port", () => {
+  const raw = port("p").of<(id: string) => number>();
+  expectTypeOf(cached<"p", [string], number, never>(raw)).toEqualTypeOf<typeof raw>();
   cached(port("byId").of<(id: string, n: number, flag?: boolean | null) => number>());
   // @ts-expect-error object の引数は同一性で比べることになり、結果を使い回せない
   cached(port("byQuery").of<(q: { readonly id: string }) => number>());

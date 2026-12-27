@@ -559,17 +559,22 @@ export const articleRules = modelRules(article)
 
 発行されたイベントは、メソッドの成功の値の `events` に、パイプライン上の順に並びます。後段のルールで失敗したときは、それより前の `emit` が発行したイベントも返りません。
 
+以下の `db.transactionResult` はアプリ側で用意する関数です。コールバックが `Success` を返した場合だけコミットし、`Failure` の場合はロールバックしてその失敗を返します。例外でもロールバックします。正常終了でコミットする DB API では、アダプター内で `Failure` をロールバック用の例外に変換し、トランザクションの外で元の `Failure` に戻します。
+
 ```ts
-const r = await domain.article.update({ input: { ...articleUnchanged, id, status: "PUBLISHED" }, actor });
-if (Result.isSuccess(r)) {
+const publishArticle = async (id: ArticleId, actor: AppActor) => {
+  const r = await domain.article.update({ input: { ...articleUnchanged, id, status: "PUBLISHED" }, actor });
+  if (Result.isFailure(r)) return r;
   const { persistable, events } = r.value;
-  // events: readonly { type: "ARTICLE_PUBLISHED"; articleId: ...; reviewerId: ... }[]
-  await db.transaction(async (tx) => {
-    await articleRepository.save(tx, persistable);
-    await outbox.push(tx, events);
+  return db.transactionResult(async (tx) => {
+    const saved = await articleRepository.save(tx, persistable);
+    if (Result.isFailure(saved)) return saved;
+    return outbox.push(tx, events);
   });
-}
+};
 ```
+
+`save` と `outbox.push` はどちらも `Result` を返します。保存が競合したらイベントは記録せず、outbox への書き込みが失敗したら記事の保存も取り消します。
 
 - `events` の要素は `event` が返した値そのものです。ライブラリは何も付け足しません。区別が要るなら `type` などをイベントに持たせ、ハンドラに要る `actor` や時刻も `event` の中で状態から入れてください。
 - `events` は封の外にある読み取り専用のデータなので、`open()` せずに読めます。
@@ -907,27 +912,29 @@ export const articleRepository = {
 
 ### 変更履歴を残す
 
-ライブラリは変更履歴を記録しません。保存はどのユースケースからでもリポジトリの `save` を通るので、`save` の中で本体と同じトランザクションに履歴を書けば、変更を漏れなく記録できます。「誰が何をどう変えたか」は `open()` で取り出せる `pre` / `next` / `actor` で分かります。操作の意図や接続元の IP などはライブラリが知らないので、ユースケース層でリポジトリに渡します。
+ライブラリは変更履歴を記録しません。保存はどのユースケースからでもリポジトリの `save` を通るので、`save` の中で本体と同じトランザクションに履歴を書けば、変更を漏れなく記録できます。「誰が何をどう変えたか」は `open()` で取り出せる `pre` / `next` / `actor` で分かります。操作の意図や接続元の IP などはライブラリが知らないので、ユースケース層でリポジトリに渡します。ここでは [関連レコードの値を確認する](#関連レコードの値を確認する) 処理をアプリ側の `tx.verify` にまとめています。
 
 ```ts
 type ChangeContext = { readonly intent: string; readonly ip: string; readonly at: number };
 
 export const articleRepository = {
   save: async (tx: Tx, p: Persistable<typeof article, "create" | "update">, ctx: ChangeContext) => {
-    const { pre, next, actor } = open(p);
+    const opened = await openChecked(p, (a) => tx.verify(a));
+    if (Result.isFailure(opened)) return opened;
+    const { pre, next, actor } = opened.value;
     if (pre === null) await tx.article.insert(next);
     else await tx.article.update(next.id, next);
     await tx.articleHistory.insert({ articleId: next.id, actorId: actor.id, before: pre, after: next, ...ctx });
+    return Result.succeed();
   },
 };
 
 export const publishArticle = async (id: ArticleId, actor: AppActor, req: { readonly ip: string }) => {
   const r = await domain.article.update({ input: { ...articleUnchanged, id, status: "PUBLISHED" }, actor });
   if (Result.isFailure(r)) return r;
-  await db.transaction((tx) =>
+  return db.transactionResult((tx) =>
     articleRepository.save(tx, r.value.persistable, { intent: "PUBLISH", ip: req.ip, at: Date.now() }),
   );
-  return Result.succeed();
 };
 ```
 
@@ -1035,7 +1042,7 @@ SELECT id FROM blogs WHERE id = $1 AND accepts_posts = $2 FOR SHARE
 ```
 
 - `id` や `version` は必須ではありません。この例では受付状態が一度変わって元に戻っても保存できます。途中の更新も検出する場合は、取得時の値に更新のたびに変わる `version` を含めて比較します。
-- 戻り値には [`structuredClone`](https://developer.mozilla.org/en-US/docs/Web/API/Window/structuredClone) で複製できる単一のデータレコードを使います。関数や独自のクラスに依存する値は対象外です。キャッシュで同じ結果を再利用した場合は 1 回、別々に取得した場合は取得ごとに確認します。
+- 戻り値には [`structuredClone`](https://developer.mozilla.org/en-US/docs/Web/API/Window/structuredClone) で複製できる単一のデータレコードを使います。関数や独自のクラスに依存する値は対象外です。複製してもメモリを共有する `SharedArrayBuffer` やそのビューを含む場合は、記録時に `Panic` になります。キャッシュで同じ結果を再利用した場合は 1 回、別々に取得した場合は取得ごとに確認します。
 - `Persistable`、`Deletable`、`Decision` に前提条件があるとき、通常の `open` は誤用として `Panic` になります。`openChecked` は呼ぶたびに各条件を確認し、最初の失敗を返します。条件がなければそのまま成功します。
 - `null` は記録しません。不在や検索結果の件数は保証できません。合計人数に上限があるなら、予約と同時に予約枠の人数と版を更新し、予約枠の更新自体にも楽観ロックをかけます。
 
@@ -1045,16 +1052,19 @@ SELECT id FROM blogs WHERE id = $1 AND accepts_posts = $2 FOR SHARE
 
 ```ts
 export const publishAll = async (ids: readonly ArticleId[], actor: AppActor) => {
-  const persistables: Persistable<typeof article, "update">[] = [];
+  const persistables: { id: ArticleId; value: Persistable<typeof article, "update"> }[] = [];
   for (const id of ids) {
     const r = await domain.article.update({ input: { ...articleUnchanged, id, status: "PUBLISHED" }, actor });
     if (Result.isFailure(r)) return Result.fail({ id, failure: r.error });
-    persistables.push(r.value.persistable);
+    persistables.push({ id, value: r.value.persistable });
   }
-  await db.transaction(async (tx) => {
-    for (const p of persistables) await articleRepository.save(tx, p);
+  return db.transactionResult(async (tx) => {
+    for (const { id, value } of persistables) {
+      const saved = await articleRepository.save(tx, value);
+      if (Result.isFailure(saved)) return Result.fail({ id, failure: saved.error });
+    }
+    return Result.succeed();
   });
-  return Result.succeed();
 };
 ```
 
@@ -1072,14 +1082,15 @@ const articleDomainIn = (tx: Tx) =>
   });
 
 export const publishAll = (ids: readonly ArticleId[], actor: AppActor) =>
-  db.transaction(async (tx) => {
+  db.transactionResult(async (tx) => {
     const domain = articleDomainIn(tx);
     for (const id of ids) {
       const r = await domain.article.update({ input: { ...articleUnchanged, id, status: "PUBLISHED" }, actor });
-      // トランザクションを巻き戻すために投げ、呼び出し元で失敗の値に戻す
-      if (Result.isFailure(r)) throw new Rollback({ id, failure: r.error });
-      await articleRepository.save(tx, r.value.persistable);
+      if (Result.isFailure(r)) return Result.fail({ id, failure: r.error });
+      const saved = await articleRepository.save(tx, r.value.persistable);
+      if (Result.isFailure(saved)) return Result.fail({ id, failure: saved.error });
     }
+    return Result.succeed();
   });
 ```
 
@@ -1112,7 +1123,8 @@ export const handlePatchPublishAt = async (params: { id: string }, body: unknown
     actor,
   });
   if (Result.isSuccess(r)) {
-    await db.transaction((tx) => articleRepository.save(tx, r.value.persistable));
+    const saved = await db.transactionResult((tx) => articleRepository.save(tx, r.value.persistable));
+    if (Result.isFailure(saved)) return { status: saved.error === "CONFLICT" ? 409 : 500 };
     return { status: 200 };
   }
   switch (r.error.step) {
@@ -1142,8 +1154,11 @@ export const archiveOldArticles = async () => {
       input: { ...articleUnchanged, id, status: "ARCHIVED" },
       actor: systemActor,
     });
-    if (Result.isSuccess(r)) await db.transaction((tx) => articleRepository.save(tx, r.value.persistable));
+    if (Result.isFailure(r)) return Result.fail({ id, failure: r.error });
+    const saved = await db.transactionResult((tx) => articleRepository.save(tx, r.value.persistable));
+    if (Result.isFailure(saved)) return Result.fail({ id, failure: saved.error });
   }
+  return Result.succeed();
 };
 ```
 
@@ -1185,7 +1200,7 @@ const r = await domain.article.update({ input: { ...articleUnchanged, id, coverI
 if (Result.isFailure(r)) return r;
 const uploaded = await storage.put(key, image); // 検証を通ってから外部へ置く
 if (Result.isFailure(uploaded)) return uploaded;
-const saved = await db.transaction((tx) => articleRepository.save(tx, r.value.persistable));
+const saved = await db.transactionResult((tx) => articleRepository.save(tx, r.value.persistable));
 if (Result.isFailure(saved)) await storage.delete(key); // 保存できなかったら置いた画像を消す
 return saved;
 ```

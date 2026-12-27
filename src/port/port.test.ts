@@ -2,7 +2,7 @@ import { Result } from "@praha/byethrow";
 import { expect, test } from "vite-plus/test";
 import { Panic } from "../shared/panic.ts";
 import { invocationOf } from "./invocation.ts";
-import { cached, port } from "./port.ts";
+import { assertUnchanged, cached, port } from "./port.ts";
 import { Context, type Provider } from "./provider.ts";
 
 const invocationWith = (...providers: Provider[]) => invocationOf(new Context(providers), 0);
@@ -113,4 +113,14 @@ test("port は状態を持たず、凍結した宣言になる", () => {
   const p = port("p").of<() => number>();
   expect(Object.isFrozen(p)).toBe(true);
   expect(Object.isFrozen(cached(p))).toBe(true);
+});
+
+test("共有バッファやそのビューが入れ子にある値は保存の前提にできない", async () => {
+  const buffer = new SharedArrayBuffer(8);
+  const read = port("read").of<() => { nested: unknown }>();
+  for (const nested of [buffer, { bytes: new Int32Array(buffer) }, new Map([[1, new Set([new DataView(buffer)])]])]) {
+    await expect(assertUnchanged(read).callIn(invocationWith(read.valued({ nested })), [])).rejects.toThrow(
+      "SharedArrayBuffer",
+    );
+  }
 });

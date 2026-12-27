@@ -7,12 +7,37 @@ import { Brand, Slot } from "./slot.ts";
 
 export type Assertion = { readonly port: AnyPort; readonly value: object };
 
+// structuredClone でも共有メモリの内容は固定されない。getter を再実行せず、実際に保存する複製を調べる
+const snapshot = (value: object): object => {
+  const copy = structuredClone(value);
+  if (typeof SharedArrayBuffer === "undefined") return copy;
+  const seen = new WeakSet();
+  const check = (item: unknown): void => {
+    if (typeof item !== "object" || item === null || seen.has(item)) return;
+    seen.add(item);
+    if (item instanceof SharedArrayBuffer || (ArrayBuffer.isView(item) && item.buffer instanceof SharedArrayBuffer))
+      throw new Panic("assertUnchanged: SharedArrayBuffer cannot be snapshotted");
+    if (ArrayBuffer.isView(item)) return;
+    if (item instanceof Map)
+      item.forEach((entry: unknown, key: unknown) => {
+        check(key);
+        check(entry);
+      });
+    else if (item instanceof Set) item.forEach(check);
+    else if (item instanceof Error) check(item.cause);
+    else if (typeof WebAssembly !== "undefined" && item instanceof WebAssembly.Memory) check(item.buffer);
+    else Object.values(item).forEach(check);
+  };
+  check(copy);
+  return copy;
+};
+
 declare const portTypes: unique symbol;
 
 type ImplOf<A extends readonly unknown[], T, E> = (...args: A) => Result.Result<T, E> | Result.ResultAsync<T, E>;
 // 引数を1つずつ Map で引く木。文字列に直さず値そのもので比べるので、undefined と null、Map の中身の違いを取り違えず、BigInt も扱える
 type Memo<T, E> = {
-  observed?: AnyPort;
+  observed?: Set<AnyPort>;
   readonly children: Map<unknown, Memo<T, E>>;
   result: Promise<Result.Result<T, E>> | undefined;
 };
@@ -86,11 +111,11 @@ export class Port<
     const result = node === undefined ? await impl(...args) : await (node.result ??= Promise.resolve(impl(...args)));
     // 通常の参照が先にキャッシュを埋めた場合も、確認が必要になった時点で記録する
     const port = this.#source;
-    if (port !== undefined && result.type === "Success" && node?.observed !== port) {
+    if (port !== undefined && result.type === "Success" && node?.observed?.has(port) !== true) {
       const value = result.value;
       if (typeof value === "object" && value !== null) {
-        invocation.assertions.push(Object.freeze({ port, value: structuredClone(value) }));
-        if (node !== undefined) node.observed = port;
+        invocation.assertions.push(Object.freeze({ port, value: snapshot(value) }));
+        if (node !== undefined) (node.observed ??= new Set()).add(port);
       }
     }
     return result;
@@ -150,7 +175,7 @@ export const port = <const N extends string>(name: N) => ({
     new Port<N, Parameters<F>, ReturnType<F>, E>(name, false, { slot: new Slot(name), memo: new Brand() }),
 });
 
-export const cached = <N extends string, A extends readonly CacheableArg[], T, E, Checked extends boolean>(
+export const cached = <N extends string, A extends readonly CacheableArg[], T, E, Checked extends boolean = false>(
   p: Port<N, A, T, E, Checked>,
 ): Port<N, A, T, E, Checked> => p.withCache();
 

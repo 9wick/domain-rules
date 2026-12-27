@@ -185,3 +185,36 @@ test("id がない参照も取得時の入れ子の値で確認し、通常の p
   });
   expect(checked).toEqual(Result.fail("CHANGED"));
 });
+
+test("同じキャッシュを共有する別の port を挟んでも各 port の確認は一度だけ", async () => {
+  const raw = port("settings").of<() => { limit: number }>();
+  const a = cached(raw);
+  const b = cached(raw);
+  const read = rule(booking.onSave, {
+    id: "read",
+    description: "設定を確認する",
+    requires: { a: assertUnchanged(a), b: assertUnchanged(b) },
+    when: always,
+    check: (_, __, { safeTry }) =>
+      safeTry(async function* ({ a, b }) {
+        yield* a();
+        yield* b();
+        yield* a();
+        return Result.succeed({ next: { id: "b" } });
+      }),
+  });
+  const domain = bind([modelRules(booking).save(ruleset(read))], {
+    providers: [provide.value(clock, 0), provide.value(raw, { limit: 1 })],
+  });
+  const { persistable } = Result.unwrap(await domain.booking.create(args));
+  const seen: (typeof raw)[] = [];
+  Result.unwrap(
+    await openChecked(persistable, ({ port }) => {
+      seen.push(port);
+      return Result.succeed();
+    }),
+  );
+  expect(seen).toHaveLength(2);
+  expect(seen).toContain(a);
+  expect(seen).toContain(b);
+});
