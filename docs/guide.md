@@ -149,6 +149,8 @@ export const requireExistingUser = port("requireExistingUser").of<
   "USER_NOT_FOUND" | InfraError
 >();
 
+type Blog = { readonly id: BlogIdExisted; readonly acceptsPosts: boolean };
+
 // cached を付けると、1 回の実行内で同じ引数の呼び出し結果をキャッシュする
 export const findBlog = cached(port("findBlog").of<(id: BlogId) => Blog | null, InfraError>());
 
@@ -171,7 +173,7 @@ export const newArticleId = port("newArticleId").of<() => ArticleIdNew, InfraErr
 `rule` はパイプラインの 1 ステップを定義します。`id` は失敗の型の `step` に入る判別用の識別子で、`description` は人が読むための説明です。説明の文言を直しても `id` を変えなければ、呼び出し側の分岐はそのまま動きます。`id` はログやエラーコードとして扱いやすい ASCII の名前にしておくことをおすすめします。外部ポートを使う場合は `requires` に指定し、`check` の第 2 引数から受け取ります(第 3 引数の [`safeTry`](#port-の結果を-yield-で取り出す-safetry) でも受け取れます)。
 
 ```ts
-import { rule, always, onCreate, changed, next, pre, and, not } from "domain-rules";
+import { rule, assertUnchanged, NO_CONDITION, always, onCreate, changed, next, pre, and, not } from "domain-rules";
 // actor は domainDefinitionKit が返したもの。述語はその actor の型を受け取る
 import { Result } from "@praha/byethrow";
 
@@ -362,7 +364,7 @@ export const blogExists = rule(article.onSave, {
 export const blogAcceptsPosts = rule(article.onSave.assuming<Defaulted & { next: { blogId: BlogIdExisted } }>(), {
   id: "blogAcceptsPosts",
   description: "投稿を受け付けているブログ",
-  requires: { findBlog },
+  requires: { findBlog: assertUnchanged(findBlog) },
   when: changed("status", { pre: NO_CONDITION, next: "PUBLISHED" }),
   check: async ({ next }, { findBlog }) => {
     const blog = await findBlog(next.blogId);
@@ -559,7 +561,7 @@ export const articleRules = modelRules(article)
 
 発行されたイベントは、メソッドの成功の値の `events` に、パイプライン上の順に並びます。後段のルールで失敗したときは、それより前の `emit` が発行したイベントも返りません。
 
-以下の `db.transactionResult` はアプリ側で用意する関数です。コールバックが `Success` を返した場合だけコミットし、`Failure` の場合はロールバックしてその失敗を返します。例外でもロールバックします。正常終了でコミットする DB API では、アダプター内で `Failure` をロールバック用の例外に変換し、トランザクションの外で元の `Failure` に戻します。
+以下の `db.transactionResult` はアプリ側で用意する関数です。コールバックが `Success` を返した場合だけコミットし、`Failure` の場合はロールバックしてその失敗を返します。コールバックが例外を投げた場合もロールバックします。コミット中の通信断などで結果が不明な場合は、ロールバック済みの `Failure` と区別します。正常終了でコミットする DB API では、アダプター内で `Failure` をロールバック用の例外に変換し、トランザクションの外で元の `Failure` に戻します。
 
 ```ts
 const publishArticle = async (id: ArticleId, actor: AppActor) => {
@@ -842,24 +844,24 @@ if (Result.isFailure(r)) {
 
 ## 検証済みの値を取り出す (`open`)
 
-`Persistable` / `Deletable` / `Decision` は、パイプラインを通過したことを証明する不透明（opaque）なオブジェクトです。メソッドの成功の値の `persistable` / `deletable` / `decision` に入っており、中身は `open()` で取り出せます。関連レコードの値を確認する場合は [`openChecked()`](#関連レコードの値を確認する) を使います。並んで返る `events` は封をしていないデータで、`open()` は要りません。
+`Persistable` / `Deletable` / `Decision` は、パイプラインを通過したことを証明する不透明（opaque）なオブジェクトです。メソッドの成功の値の `persistable` / `deletable` / `decision` に入っており、中身は `open()` で取り出せます。同時に [関連レコードの保存条件](#関連レコードの値を確認する) を `assertions` として取り出せます。並んで返る `events` は封をしていないデータで、`open()` は要りません。
 
 ```ts
 import { open } from "domain-rules";
 
 const save = (p: Persistable<typeof article, "create" | "update">) => {
-  const { pre, next, actor } = open(p);
+  const { pre, next, actor, assertions } = open(p);
   // pre: Readonly<Article> | null（create なら null、update なら既存値）
   // next: Readonly<Article>（永続化スキーマの型）
 };
 ```
 
-| 型                                 | `open()` で取り出せるプロパティ       |
-| ---------------------------------- | ------------------------------------- |
-| `Persistable<M, "create", Pre, A>` | `pre: null`, `next`, `actor`          |
-| `Persistable<M, "update", Pre, A>` | `pre: Readonly<Pre>`, `next`, `actor` |
-| `Deletable<M, Pre, A>`             | `pre: Readonly<Pre>`, `actor`         |
-| `Decision<Ac, T, A>`               | `value: T`, `actor`                   |
+| 型                                 | `open()` で取り出せるプロパティ                     |
+| ---------------------------------- | --------------------------------------------------- |
+| `Persistable<M, "create", Pre, A>` | `pre: null`, `next`, `actor`, `assertions`          |
+| `Persistable<M, "update", Pre, A>` | `pre: Readonly<Pre>`, `next`, `actor`, `assertions` |
+| `Deletable<M, Pre, A>`             | `pre: Readonly<Pre>`, `actor`, `assertions`         |
+| `Decision<Ac, T, A>`               | `value: T`, `actor`, `assertions`                   |
 
 - `Pre` と `A` の型引数は省略可能で、省略時はそれぞれ `Persisted<M>` と、model / action を作った `domainDefinitionKit` で決めた `actor` の型になります。
 - `open()` が返すオブジェクトおよび `pre` / `next` は浅く凍結（`Object.freeze`）されており、型上も `Readonly` です。
@@ -899,31 +901,29 @@ plan(articleRules);
 ```ts
 export const articleRepository = {
   save: async (tx: Tx, p: Persistable<typeof article, "create" | "update">) => {
-    const { pre, next } = open(p);
-    if (pre === null) await tx.article.insert(next);
-    else await tx.article.update(next.id, next);
+    const { pre, next, assertions } = open(p);
+    if (pre === null) return tx.article.insert(next, assertions);
+    return tx.article.update(next.id, next, assertions);
   },
   delete: async (tx: Tx, d: Deletable<typeof article>) => {
-    const { pre } = open(d);
-    await tx.article.delete(pre.id);
+    const { pre, assertions } = open(d);
+    return tx.article.delete(pre.id, assertions);
   },
 };
 ```
 
 ### 変更履歴を残す
 
-ライブラリは変更履歴を記録しません。保存はどのユースケースからでもリポジトリの `save` を通るので、`save` の中で本体と同じトランザクションに履歴を書けば、変更を漏れなく記録できます。「誰が何をどう変えたか」は `open()` で取り出せる `pre` / `next` / `actor` で分かります。操作の意図や接続元の IP などはライブラリが知らないので、ユースケース層でリポジトリに渡します。ここでは [関連レコードの値を確認する](#関連レコードの値を確認する) 処理をアプリ側の `tx.verify` にまとめています。
+ライブラリは変更履歴を記録しません。保存はどのユースケースからでもリポジトリの `save` を通るので、`save` の中で本体と同じトランザクションに履歴を書けば、変更を漏れなく記録できます。「誰が何をどう変えたか」は `open()` で取り出せる `pre` / `next` / `actor` で分かります。操作の意図や接続元の IP などはライブラリが知らないので、ユースケース層でリポジトリに渡します。ここではアプリ側の `tx.article.save` が [関連レコードの値](#関連レコードの値を確認する) を書き込み条件に含め、結果を `Result` で返します。
 
 ```ts
 type ChangeContext = { readonly intent: string; readonly ip: string; readonly at: number };
 
 export const articleRepository = {
   save: async (tx: Tx, p: Persistable<typeof article, "create" | "update">, ctx: ChangeContext) => {
-    const opened = await openChecked(p, (a) => tx.verify(a));
-    if (Result.isFailure(opened)) return opened;
-    const { pre, next, actor } = opened.value;
-    if (pre === null) await tx.article.insert(next);
-    else await tx.article.update(next.id, next);
+    const { pre, next, actor, assertions } = open(p);
+    const saved = await tx.article.save({ pre, next, assertions });
+    if (Result.isFailure(saved)) return saved;
     await tx.articleHistory.insert({ articleId: next.id, actorId: actor.id, before: pre, after: next, ...ctx });
     return Result.succeed();
   },
@@ -949,7 +949,8 @@ export const publishArticle = async (id: ArticleId, actor: AppActor, req: { read
 ```ts
 export const articleRepository = {
   save: async (tx: Tx, p: Persistable<typeof article, "create" | "update">) => {
-    const { pre, next } = open(p);
+    const { pre, next, assertions } = open(p);
+    if (assertions.length > 0) return Result.fail("UNSUPPORTED_ASSERTION");
     try {
       if (pre === null) await tx.article.insert(next);
       else await tx.article.update(next.id, next);
@@ -991,7 +992,8 @@ export const articleVersion = rule(article.onSave, {
 ```ts
 export const articleRepository = {
   save: async (tx: Tx, p: Persistable<typeof article, "create" | "update">) => {
-    const { pre, next } = open(p);
+    const { pre, next, assertions } = open(p);
+    if (assertions.length > 0) return Result.fail("UNSUPPORTED_ASSERTION");
     if (pre === null) {
       await tx.article.insert(next);
       return Result.succeed();
@@ -1009,41 +1011,64 @@ export const articleRepository = {
 
 ブログが投稿を受け付けていることを確認したあと、記事を保存するまでに受付が停止するかもしれません。ルールの `requires` で `assertUnchanged` を指定すると、実際に取得した値が保存時の確認対象になります。`check` と `provide` の書き方は変わりません。
 
-```ts
-import { assertUnchanged, assertedValue, cached, openChecked, port, type DomainAssertion } from "domain-rules";
-
-type Blog = { id: string; acceptsPosts: boolean };
-const findBlog = cached(port("findBlog").of<(id: string) => Blog | null, InfraError>());
-const requires = { findBlog: assertUnchanged(findBlog) };
-```
+上の `blogAcceptsPosts` では `requires: { findBlog: assertUnchanged(findBlog) }` を指定しています。以下でもルールと同じ `findBlog` を使います。保存側で同名の port を再定義すると参照が一致しません。
 
 `DomainAssertion<typeof domain>` は、指定した port と取得時の値の組を表すユニオン型です。上の例だけなら `{ readonly port: typeof findBlog; readonly value: Blog }` になります。`domain` のほか、個別の rule、ruleset、modelRules、actionRules の戻り値からも型を取り出せます。
 
-リポジトリでは `openChecked` で各条件を確認します。`assertedValue` は `assertUnchanged` に渡した port と参照が一致したときだけ、その port の戻り値を返します。同名でも別の port なら `undefined` です。
+リポジトリは `open(p)` で保存対象と全条件を一緒に取り出し、書き込み時に条件を満たすようにします。`open` は条件を検証しません。`assertedValue` は指定した port と参照が一致するときだけ取得時の値を返します。
+
+次は既存の記事を公開する例です。公開と同時に承認日時なども変えられるため、変更可能な全項目を `next` から書き込みます。想定外の条件を無視して保存しないよう、条件の数と参照先を確認します。
 
 ```ts
-const save = async (tx: Tx, p: Persistable<typeof article>) => {
-  const opened = await openChecked(p, async (assertion) => {
-    const blog = assertedValue(assertion, findBlog);
-    if (blog === undefined) return Result.fail("UNKNOWN_ASSERTION");
-    const locked = await tx.blog.lockMatching(blog.id, blog.acceptsPosts);
-    if (Result.isFailure(locked)) return locked;
-    return locked.value === 1 ? Result.succeed() : Result.fail("CONFLICT");
-  });
-  if (Result.isFailure(opened)) return opened;
-  return tx.article.save(opened.value);
+import { assertedValue, open, type Persistable } from "domain-rules";
+
+const publish = async (tx: Tx, p: Persistable<typeof article, "update">) => {
+  const { pre, next, assertions } = open(p);
+  const [condition] = assertions;
+  if (condition === undefined || assertions.length !== 1) return Result.fail("UNEXPECTED_ASSERTIONS");
+  const blog = assertedValue(condition, findBlog);
+  if (blog === undefined || blog.id !== next.blogId) return Result.fail("UNEXPECTED_BLOG");
+
+  const updated = await tx.article.publishIfUnchanged(
+    pre.id,
+    blog.id,
+    blog.acceptsPosts,
+    pre.authorId,
+    pre.status,
+    pre.reviewerId,
+    pre.slug,
+    pre.publishAt,
+    pre.approvedAt,
+    next.status,
+    next.reviewerId,
+    next.slug,
+    next.publishAt,
+    next.approvedAt,
+  );
+  if (Result.isFailure(updated)) return updated;
+  return updated.value === 1 ? Result.succeed() : Result.fail("CONFLICT");
 };
 ```
 
-PostgreSQL で `lockMatching` が実行する SQL の例です。一致した行数を返し、[行ロック](https://www.postgresql.org/docs/current/explicit-locking.html#LOCKING-ROWS)で確認後の更新や削除を防ぎます。確認、記事の保存、イベント記録を同じトランザクションで行い、失敗時はロールバックします。
+`publishIfUnchanged` は次の PostgreSQL 文で更新件数を返します。ブログの受付状態と、検証の基準になった記事の全項目を照合します。削除や変更があれば更新件数は 0 件です。`approved_at` は NULL を許すので `IS NOT DISTINCT FROM` で比較します。別のトランザクションが更新完了までに受付状態を変更できないよう、同じ文の中でブログ行に [共有ロック](https://www.postgresql.org/docs/current/explicit-locking.html#LOCKING-ROWS) を取ります。更新とイベント記録は同じトランザクションで行い、失敗時はロールバックします。
 
 ```sql
-SELECT id FROM blogs WHERE id = $1 AND accepts_posts = $2 FOR SHARE
+UPDATE articles AS a
+SET status = $10, reviewer_id = $11, slug = $12, publish_at = $13, approved_at = $14
+FROM (
+  SELECT id FROM blogs
+  WHERE id = $2 AND accepts_posts = $3
+  FOR SHARE
+) AS b
+WHERE a.id = $1 AND a.blog_id = b.id AND a.author_id = $4
+  AND a.status = $5 AND a.reviewer_id = $6 AND a.slug = $7
+  AND a.publish_at = $8 AND a.approved_at IS NOT DISTINCT FROM $9
 ```
 
 - `id` や `version` は必須ではありません。この例では受付状態が一度変わって元に戻っても保存できます。途中の更新も検出する場合は、取得時の値に更新のたびに変わる `version` を含めて比較します。
-- 戻り値には [`structuredClone`](https://developer.mozilla.org/en-US/docs/Web/API/Window/structuredClone) で複製できる単一のデータレコードを使います。関数や独自のクラスに依存する値は対象外です。複製してもメモリを共有する `SharedArrayBuffer` やそのビューを含む場合は、記録時に `Panic` になります。キャッシュで同じ結果を再利用した場合は 1 回、別々に取得した場合は取得ごとに確認します。
-- `Persistable`、`Deletable`、`Decision` に前提条件があるとき、通常の `open` は誤用として `Panic` になります。`openChecked` は呼ぶたびに各条件を確認し、最初の失敗を返します。条件がなければそのまま成功します。
+- port の戻り値は読み取り専用として扱います。`cached`、ルール、`assertions` は同じオブジェクトを参照します。ライブラリはこの値を複製・凍結しません。provider は返した値を後から書き換えず、更新時には新しい値を返してください。ルールやリポジトリでの誤った代入は、上の `Blog` のように戻り値の型に `readonly` を付けて防げます。入れ子のプロパティも個別に指定します。
+- 同じ port でキャッシュを再利用した場合は 1 回、別々に取得した場合は取得ごとに記録します。
+- `assertions` は読み取り専用の配列です。条件がなければ空配列です。複数の保存対象をまとめて処理する場合も、すべての条件を反映してください。
 - `null` は記録しません。不在や検索結果の件数は保証できません。合計人数に上限があるなら、予約と同時に予約枠の人数と版を更新し、予約枠の更新自体にも楽観ロックをかけます。
 
 ### 複数のレコードをまとめて更新する
@@ -1149,18 +1174,24 @@ GraphQL のように成功と失敗を union 型で返せる層では、`@praha/
 ```ts
 export const archiveOldArticles = async () => {
   const ids = await findArticlesToArchive(Date.now() - 365 * 24 * 60 * 60 * 1000);
+  const failures = [];
   for (const id of ids) {
     const r = await domain.article.update({
       input: { ...articleUnchanged, id, status: "ARCHIVED" },
       actor: systemActor,
     });
-    if (Result.isFailure(r)) return Result.fail({ id, failure: r.error });
+    if (Result.isFailure(r)) {
+      failures.push({ id, step: "update", failure: r.error });
+      continue;
+    }
     const saved = await db.transactionResult((tx) => articleRepository.save(tx, r.value.persistable));
-    if (Result.isFailure(saved)) return Result.fail({ id, failure: saved.error });
+    if (Result.isFailure(saved)) failures.push({ id, step: "save", failure: saved.error });
   }
-  return Result.succeed();
+  return failures.length === 0 ? Result.succeed() : Result.fail(failures);
 };
 ```
+
+記事ごとにトランザクションを分けているため、成功した記事は確定済みです。ルールや保存が `Failure` を返しても後続の記事を処理し、最後に失敗した ID、処理段階、理由をまとめて返します。再処理はこの一覧から対象を選びます。DB 接続断などの例外でジョブ自体が中断した場合は、次回の実行で対象を取り直します。
 
 「公開されたら別の処理を始める」のように処理をつなぐときは、`emit` が返したイベントを配送したあと、受け取ったハンドラが次のメソッドを呼びます。
 
@@ -1200,9 +1231,17 @@ const r = await domain.article.update({ input: { ...articleUnchanged, id, coverI
 if (Result.isFailure(r)) return r;
 const uploaded = await storage.put(key, image); // 検証を通ってから外部へ置く
 if (Result.isFailure(uploaded)) return uploaded;
-const saved = await db.transactionResult((tx) => articleRepository.save(tx, r.value.persistable));
-if (Result.isFailure(saved)) await storage.delete(key); // 保存できなかったら置いた画像を消す
-return saved;
+return db.transactionResult((tx) => articleRepository.save(tx, r.value.persistable));
 ```
+
+画像のアップロードと DB のコミットは別々に完了します。保存が `Failure` を返した場合だけ画像を削除するコードでは、例外やプロセス停止で画像が残ります。一方、コミットの応答が届かなかっただけなら記事は画像を参照している可能性があります。
+
+この例では、画像のキーをアップロードごとに発行し、ほかの書き込みで再利用しません。ストレージの `covers/` を定期的に走査し、次の手順で回収します。これなら例外でアプリが停止しても回収対象を見つけられます。
+
+1. アップロード後の保存がまだ進行中のキーは保留します。保存の確定結果が不明な場合も、その書き込みが後からコミットされる可能性がなくなるまで待ちます。
+2. 最新の確定状態を読める DB で、キーを参照する記事がないことを確認します。参照がある場合や照合に失敗した場合は削除しません。
+3. 未参照の画像だけ削除します。削除に失敗したキーは次の走査で再試行します。
+
+保存処理の終了を判定できない構成では、経過時間だけで削除を決めず、アップロードの処理状態を永続化して追跡します。
 
 決済のように取り消せない送信は、この順にしません。先に「決済待ち」の状態を保存してから冪等キーを付けて送り、結果を次の `update` で保存します。送信の結果が分からないまま止まったときは、同じ冪等キーで送り直せます。

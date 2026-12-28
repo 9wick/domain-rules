@@ -7,31 +7,6 @@ import { Brand, Slot } from "./slot.ts";
 
 export type Assertion = { readonly port: AnyPort; readonly value: object };
 
-// structuredClone でも共有メモリの内容は固定されない。getter を再実行せず、実際に保存する複製を調べる
-const snapshot = (value: object): object => {
-  const copy = structuredClone(value);
-  if (typeof SharedArrayBuffer === "undefined") return copy;
-  const seen = new WeakSet();
-  const check = (item: unknown): void => {
-    if (typeof item !== "object" || item === null || seen.has(item)) return;
-    seen.add(item);
-    if (item instanceof SharedArrayBuffer || (ArrayBuffer.isView(item) && item.buffer instanceof SharedArrayBuffer))
-      throw new Panic("assertUnchanged: SharedArrayBuffer cannot be snapshotted");
-    if (ArrayBuffer.isView(item)) return;
-    if (item instanceof Map)
-      item.forEach((entry: unknown, key: unknown) => {
-        check(key);
-        check(entry);
-      });
-    else if (item instanceof Set) item.forEach(check);
-    else if (item instanceof Error) check(item.cause);
-    else if (typeof WebAssembly !== "undefined" && item instanceof WebAssembly.Memory) check(item.buffer);
-    else Object.values(item).forEach(check);
-  };
-  check(copy);
-  return copy;
-};
-
 declare const portTypes: unique symbol;
 
 type ImplOf<A extends readonly unknown[], T, E> = (...args: A) => Result.Result<T, E> | Result.ResultAsync<T, E>;
@@ -114,7 +89,7 @@ export class Port<
     if (port !== undefined && result.type === "Success" && node?.observed?.has(port) !== true) {
       const value = result.value;
       if (typeof value === "object" && value !== null) {
-        invocation.assertions.push(Object.freeze({ port, value: snapshot(value) }));
+        invocation.assertions.push(Object.freeze({ port, value }));
         if (node !== undefined) (node.observed ??= new Set()).add(port);
       }
     }

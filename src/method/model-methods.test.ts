@@ -69,6 +69,7 @@ describe("create", () => {
     const { rules, seen } = recordingSave();
     const r = await createMethod(item, rules)(ctx)({ input: { tenantId: "t1", n: 1 }, actor: operator });
     expect(open(Result.unwrap(r).persistable)).toEqual({
+      assertions: [],
       pre: null,
       next: { id: "new", tenantId: "t1", n: 1 },
       actor: operator,
@@ -352,7 +353,7 @@ describe("delete", () => {
     const { ctx, calls, loadItem } = contextWith(() => Result.succeed(stored));
     const { rules, seen } = recordingDelete();
     const r = await deleteMethod(item, loadItem, rules)(ctx)({ input: { id: "i1", tenantId: "t1" }, actor: operator });
-    expect(open(Result.unwrap(r).deletable)).toEqual({ pre: stored, actor: operator });
+    expect(open(Result.unwrap(r).deletable)).toEqual({ assertions: [], pre: stored, actor: operator });
     expect(calls.load).toEqual([{ input: { id: "i1", tenantId: "t1" }, actor: operator }]);
     expect(seen).toEqual([{ pre: stored, next: null, input: { id: "i1", tenantId: "t1" }, actor: operator, now: 42 }]);
     expect(seen.every((s) => Object.isFrozen(s.input))).toBe(true);

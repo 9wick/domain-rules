@@ -115,12 +115,11 @@ test("port は状態を持たず、凍結した宣言になる", () => {
   expect(Object.isFrozen(cached(p))).toBe(true);
 });
 
-test("共有バッファやそのビューが入れ子にある値は保存の前提にできない", async () => {
-  const buffer = new SharedArrayBuffer(8);
-  const read = port("read").of<() => { nested: unknown }>();
-  for (const nested of [buffer, { bytes: new Int32Array(buffer) }, new Map([[1, new Set([new DataView(buffer)])]])]) {
-    await expect(assertUnchanged(read).callIn(invocationWith(read.valued({ nested })), [])).rejects.toThrow(
-      "SharedArrayBuffer",
-    );
-  }
+test("通常の参照と assertUnchanged が同じキャッシュを使うとき、ルールと保存条件は同じ値を参照する", async () => {
+  const read = cached(port("read").of<() => { readonly limit: number }>());
+  const inv = invocationWith(read.provider(() => Result.succeed({ limit: 8 })));
+  const first = Result.unwrap(await read.resolveIn(inv)());
+  const checked = Result.unwrap(await assertUnchanged(read).resolveIn(inv)());
+  expect(checked).toBe(first);
+  expect(inv.assertions[0]?.value).toBe(first);
 });

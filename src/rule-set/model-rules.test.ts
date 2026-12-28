@@ -77,7 +77,12 @@ test("ports は load と、save・delete の線路が使う port を持つ", () 
 test("メソッドは load で読んだ既存の値から、save の線路を通す", async () => {
   const { update } = loaded().save(save).resolveIn(ctxWith(stored));
   const r = await update({ input: { id: "i1", n: 2 }, actor: operator });
-  expect(open(Result.unwrap(r).persistable)).toEqual({ pre: stored, next: { id: "i1", n: 2 }, actor: operator });
+  expect(open(Result.unwrap(r).persistable)).toEqual({
+    assertions: [],
+    pre: stored,
+    next: { id: "i1", n: 2 },
+    actor: operator,
+  });
 });
 
 test("delete の線路は呼び出し時の入力を受け取り、given で指定した項目だけを確かめられる", async () => {
