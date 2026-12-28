@@ -842,24 +842,24 @@ if (Result.isFailure(r)) {
 
 ## 検証済みの値を取り出す (`open`)
 
-`Persistable` / `Deletable` / `Decision` は、パイプラインを通過したことを証明する不透明（opaque）なオブジェクトです。メソッドの成功の値の `persistable` / `deletable` / `decision` に入っており、中身は `open()` で取り出せます。関連レコードの値を確認する場合は [`openChecked()`](#関連レコードの値を確認する) を使います。並んで返る `events` は封をしていないデータで、`open()` は要りません。
+`Persistable` / `Deletable` / `Decision` は、パイプラインを通過したことを証明する不透明（opaque）なオブジェクトです。メソッドの成功の値の `persistable` / `deletable` / `decision` に入っており、中身は `open()` で取り出せます。同時に [関連レコードの保存条件](#関連レコードの値を確認する) を `assertions` として取り出せます。並んで返る `events` は封をしていないデータで、`open()` は要りません。
 
 ```ts
 import { open } from "domain-rules";
 
 const save = (p: Persistable<typeof article, "create" | "update">) => {
-  const { pre, next, actor } = open(p);
+  const { pre, next, actor, assertions } = open(p);
   // pre: Readonly<Article> | null（create なら null、update なら既存値）
   // next: Readonly<Article>（永続化スキーマの型）
 };
 ```
 
-| 型                                 | `open()` で取り出せるプロパティ       |
-| ---------------------------------- | ------------------------------------- |
-| `Persistable<M, "create", Pre, A>` | `pre: null`, `next`, `actor`          |
-| `Persistable<M, "update", Pre, A>` | `pre: Readonly<Pre>`, `next`, `actor` |
-| `Deletable<M, Pre, A>`             | `pre: Readonly<Pre>`, `actor`         |
-| `Decision<Ac, T, A>`               | `value: T`, `actor`                   |
+| 型                                 | `open()` で取り出せるプロパティ                     |
+| ---------------------------------- | --------------------------------------------------- |
+| `Persistable<M, "create", Pre, A>` | `pre: null`, `next`, `actor`, `assertions`          |
+| `Persistable<M, "update", Pre, A>` | `pre: Readonly<Pre>`, `next`, `actor`, `assertions` |
+| `Deletable<M, Pre, A>`             | `pre: Readonly<Pre>`, `actor`, `assertions`         |
+| `Decision<Ac, T, A>`               | `value: T`, `actor`, `assertions`                   |
 
 - `Pre` と `A` の型引数は省略可能で、省略時はそれぞれ `Persisted<M>` と、model / action を作った `domainDefinitionKit` で決めた `actor` の型になります。
 - `open()` が返すオブジェクトおよび `pre` / `next` は浅く凍結（`Object.freeze`）されており、型上も `Readonly` です。
@@ -899,31 +899,29 @@ plan(articleRules);
 ```ts
 export const articleRepository = {
   save: async (tx: Tx, p: Persistable<typeof article, "create" | "update">) => {
-    const { pre, next } = open(p);
-    if (pre === null) await tx.article.insert(next);
-    else await tx.article.update(next.id, next);
+    const { pre, next, assertions } = open(p);
+    if (pre === null) return tx.article.insert(next, assertions);
+    return tx.article.update(next.id, next, assertions);
   },
   delete: async (tx: Tx, d: Deletable<typeof article>) => {
-    const { pre } = open(d);
-    await tx.article.delete(pre.id);
+    const { pre, assertions } = open(d);
+    return tx.article.delete(pre.id, assertions);
   },
 };
 ```
 
 ### 変更履歴を残す
 
-ライブラリは変更履歴を記録しません。保存はどのユースケースからでもリポジトリの `save` を通るので、`save` の中で本体と同じトランザクションに履歴を書けば、変更を漏れなく記録できます。「誰が何をどう変えたか」は `open()` で取り出せる `pre` / `next` / `actor` で分かります。操作の意図や接続元の IP などはライブラリが知らないので、ユースケース層でリポジトリに渡します。ここでは [関連レコードの値を確認する](#関連レコードの値を確認する) 処理をアプリ側の `tx.verify` にまとめています。
+ライブラリは変更履歴を記録しません。保存はどのユースケースからでもリポジトリの `save` を通るので、`save` の中で本体と同じトランザクションに履歴を書けば、変更を漏れなく記録できます。「誰が何をどう変えたか」は `open()` で取り出せる `pre` / `next` / `actor` で分かります。操作の意図や接続元の IP などはライブラリが知らないので、ユースケース層でリポジトリに渡します。ここではアプリ側の `tx.article.save` が [関連レコードの値](#関連レコードの値を確認する) を書き込み条件に含め、結果を `Result` で返します。
 
 ```ts
 type ChangeContext = { readonly intent: string; readonly ip: string; readonly at: number };
 
 export const articleRepository = {
   save: async (tx: Tx, p: Persistable<typeof article, "create" | "update">, ctx: ChangeContext) => {
-    const opened = await openChecked(p, (a) => tx.verify(a));
-    if (Result.isFailure(opened)) return opened;
-    const { pre, next, actor } = opened.value;
-    if (pre === null) await tx.article.insert(next);
-    else await tx.article.update(next.id, next);
+    const { pre, next, actor, assertions } = open(p);
+    const saved = await tx.article.save({ pre, next, assertions });
+    if (Result.isFailure(saved)) return saved;
     await tx.articleHistory.insert({ articleId: next.id, actorId: actor.id, before: pre, after: next, ...ctx });
     return Result.succeed();
   },
@@ -949,7 +947,8 @@ export const publishArticle = async (id: ArticleId, actor: AppActor, req: { read
 ```ts
 export const articleRepository = {
   save: async (tx: Tx, p: Persistable<typeof article, "create" | "update">) => {
-    const { pre, next } = open(p);
+    const { pre, next, assertions } = open(p);
+    if (assertions.length > 0) return Result.fail("UNSUPPORTED_ASSERTION");
     try {
       if (pre === null) await tx.article.insert(next);
       else await tx.article.update(next.id, next);
@@ -991,7 +990,8 @@ export const articleVersion = rule(article.onSave, {
 ```ts
 export const articleRepository = {
   save: async (tx: Tx, p: Persistable<typeof article, "create" | "update">) => {
-    const { pre, next } = open(p);
+    const { pre, next, assertions } = open(p);
+    if (assertions.length > 0) return Result.fail("UNSUPPORTED_ASSERTION");
     if (pre === null) {
       await tx.article.insert(next);
       return Result.succeed();
@@ -1010,7 +1010,7 @@ export const articleRepository = {
 ブログが投稿を受け付けていることを確認したあと、記事を保存するまでに受付が停止するかもしれません。ルールの `requires` で `assertUnchanged` を指定すると、実際に取得した値が保存時の確認対象になります。`check` と `provide` の書き方は変わりません。
 
 ```ts
-import { assertUnchanged, assertedValue, cached, openChecked, port, type DomainAssertion } from "domain-rules";
+import { assertUnchanged, assertedValue, cached, open, port, type DomainAssertion } from "domain-rules";
 
 type Blog = { id: string; acceptsPosts: boolean };
 const findBlog = cached(port("findBlog").of<(id: string) => Blog | null, InfraError>());
@@ -1019,31 +1019,40 @@ const requires = { findBlog: assertUnchanged(findBlog) };
 
 `DomainAssertion<typeof domain>` は、指定した port と取得時の値の組を表すユニオン型です。上の例だけなら `{ readonly port: typeof findBlog; readonly value: Blog }` になります。`domain` のほか、個別の rule、ruleset、modelRules、actionRules の戻り値からも型を取り出せます。
 
-リポジトリでは `openChecked` で各条件を確認します。`assertedValue` は `assertUnchanged` に渡した port と参照が一致したときだけ、その port の戻り値を返します。同名でも別の port なら `undefined` です。
+リポジトリは `open(p)` で保存対象と全条件を一緒に取り出し、書き込み時に条件を満たすようにします。`open` は条件を検証しません。`assertedValue` は指定した port と参照が一致するときだけ取得時の値を返します。
+
+次はブログを 1 件参照して記事の公開状態だけを更新する例です。想定外の条件を無視して保存しないよう、条件の数と参照先を確認します。
 
 ```ts
-const save = async (tx: Tx, p: Persistable<typeof article>) => {
-  const opened = await openChecked(p, async (assertion) => {
-    const blog = assertedValue(assertion, findBlog);
-    if (blog === undefined) return Result.fail("UNKNOWN_ASSERTION");
-    const locked = await tx.blog.lockMatching(blog.id, blog.acceptsPosts);
-    if (Result.isFailure(locked)) return locked;
-    return locked.value === 1 ? Result.succeed() : Result.fail("CONFLICT");
-  });
-  if (Result.isFailure(opened)) return opened;
-  return tx.article.save(opened.value);
+const publish = async (tx: Tx, p: Persistable<typeof article, "update">) => {
+  const { pre, next, assertions } = open(p);
+  const [condition] = assertions;
+  if (condition === undefined || assertions.length !== 1) return Result.fail("UNEXPECTED_ASSERTIONS");
+  const blog = assertedValue(condition, findBlog);
+  if (blog === undefined || blog.id !== next.blogId) return Result.fail("UNEXPECTED_BLOG");
+
+  const updated = await tx.article.publishIfUnchanged(pre.id, next.status, blog.id, blog.acceptsPosts);
+  if (Result.isFailure(updated)) return updated;
+  return updated.value === 1 ? Result.succeed() : Result.fail("CONFLICT");
 };
 ```
 
-PostgreSQL で `lockMatching` が実行する SQL の例です。一致した行数を返し、[行ロック](https://www.postgresql.org/docs/current/explicit-locking.html#LOCKING-ROWS)で確認後の更新や削除を防ぎます。確認、記事の保存、イベント記録を同じトランザクションで行い、失敗時はロールバックします。
+`publishIfUnchanged` は次の PostgreSQL 文で更新件数を返します。ブログが削除されたか、受付状態が変わっていれば記事を更新しません。別のトランザクションが更新完了までに受付状態を変更できないよう、同じ文の中でブログ行に [共有ロック](https://www.postgresql.org/docs/current/explicit-locking.html#LOCKING-ROWS) を取ります。更新とイベント記録は同じトランザクションで行い、失敗時はロールバックします。
 
 ```sql
-SELECT id FROM blogs WHERE id = $1 AND accepts_posts = $2 FOR SHARE
+UPDATE articles AS a
+SET status = $2
+FROM (
+  SELECT id FROM blogs
+  WHERE id = $3 AND accepts_posts = $4
+  FOR SHARE
+) AS b
+WHERE a.id = $1 AND a.blog_id = b.id
 ```
 
 - `id` や `version` は必須ではありません。この例では受付状態が一度変わって元に戻っても保存できます。途中の更新も検出する場合は、取得時の値に更新のたびに変わる `version` を含めて比較します。
 - 戻り値には [`structuredClone`](https://developer.mozilla.org/en-US/docs/Web/API/Window/structuredClone) で複製できる単一のデータレコードを使います。関数や独自のクラスに依存する値は対象外です。複製してもメモリを共有する `SharedArrayBuffer` やそのビューを含む場合は、記録時に `Panic` になります。キャッシュで同じ結果を再利用した場合は 1 回、別々に取得した場合は取得ごとに確認します。
-- `Persistable`、`Deletable`、`Decision` に前提条件があるとき、通常の `open` は誤用として `Panic` になります。`openChecked` は呼ぶたびに各条件を確認し、最初の失敗を返します。条件がなければそのまま成功します。
+- `assertions` は読み取り専用の配列です。条件がなければ空配列です。複数の保存対象をまとめて処理する場合も、すべての条件を反映してください。
 - `null` は記録しません。不在や検索結果の件数は保証できません。合計人数に上限があるなら、予約と同時に予約枠の人数と版を更新し、予約枠の更新自体にも楽観ロックをかけます。
 
 ### 複数のレコードをまとめて更新する

@@ -191,18 +191,15 @@ ruleset(calculatePricing).add(requestedTotalMustMatch);
 ```ts
 const articleRepo = {
   save: async (value: Persistable<typeof article>) => {
-    const { pre, next, actor } = open(value);
-
-    await db.article.save(next);
+    const { pre, next, assertions } = open(value);
+    return db.article.save({ pre, next, assertions });
   },
 };
 ```
 
 Repositoryが `Persistable` のみを受け取る設計にすることで、未検証の値を誤って保存することを型で防ぎます。
 
-検証することを開発者の注意力に委ねるのではなく、アーキテクチャによって保証します。
-
-参照したブログの状態が保存時にも有効であることを要求するには、ルールの `requires` に `{ findBlog: assertUnchanged(findBlog) }` と書きます。リポジトリは `openChecked` で参照先の値を確認してから保存します。[関連レコードの値を確認する](docs/guide.md#関連レコードの値を確認する)に実装例があります。
+参照したブログの状態が保存時にも有効であることを要求するには、ルールの `requires` に `{ findBlog: assertUnchanged(findBlog) }` と書きます。リポジトリは `open()` で取り出した `assertions` を書き込み条件に組み込みます。[関連レコードの値を確認する](docs/guide.md#関連レコードの値を確認する)に実装例があります。
 
 ## Architecture
 

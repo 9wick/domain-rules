@@ -11,7 +11,6 @@ import {
   domainDefinitionKit,
   modelRules,
   open,
-  openChecked,
   port,
   provide,
   rule,
@@ -52,37 +51,30 @@ const createIn = (read: (id: string) => Result.Result<Room | null, "DOWN">) =>
   bind([bookings], { providers: [provide(findRoom, read), provide.value(clock, 0)] }).booking.create;
 const args = { input: { roomId: "r1" }, actor: "member" };
 
-test("通常の参照でキャッシュした値も保存の前提になる。確認を省略できず、競合後も再確認が必要", async () => {
+test("保存対象とキャッシュした取得時の値を一緒に開ける", async () => {
   const room = { id: "r1", capacity: 3 };
   const create = createIn(() => Result.succeed(room));
   const { persistable } = Result.unwrap(await create(args));
-  expect(() => open(persistable)).toThrow("openChecked");
-  expectTypeOf<DomainAssertion<typeof available>>().toEqualTypeOf<{
-    readonly port: typeof findRoom;
-    readonly value: Room;
-  }>();
-  const seen: DomainAssertion<typeof bookings>[] = [];
-  const verify = (a: DomainAssertion<typeof bookings>) => {
-    seen.push(a);
-    return a.value.capacity === room.capacity ? Result.succeed() : Result.fail("CONFLICT");
-  };
-  expect(Result.unwrap(await openChecked(persistable, verify)).next).toEqual({ id: "r1", roomId: "r1" });
-  expect(seen).toEqual([{ port: findRoom, value: { id: "r1", capacity: 3 } }]);
-  for (const a of seen) a.value.capacity++;
   room.capacity++;
-  expect(await openChecked(persistable, verify)).toEqual(Result.fail("CONFLICT"));
-  expect(() => open(persistable)).toThrow("openChecked");
+  const { pre, next, actor, assertions } = open(persistable);
+  expectTypeOf(assertions).toEqualTypeOf<readonly DomainAssertion<typeof available>[]>();
+  expect({ pre, next, actor }).toEqual({ pre: null, next: { id: "r1", roomId: "r1" }, actor: "member" });
+  expect(assertions).toEqual([{ port: findRoom, value: { id: "r1", capacity: 3 } }]);
+  expect(Object.isFrozen(assertions)).toBe(true);
+  for (const a of assertions) a.value.capacity++;
+  expect(open(persistable).assertions[0]?.value.capacity).toBe(3);
   const fresh = Result.unwrap(await create(args));
-  expect(await openChecked(fresh.persistable, verify)).toMatchObject({ type: "Success" });
+  expect(open(fresh.persistable).assertions[0]?.value.capacity).toBe(4);
 });
 
 test("null は確認対象に含めず、取得失敗はルールの失敗として返る", async () => {
   const pending = Result.unwrap(await createIn(() => Result.succeed(null))(args));
+  expect(open(pending.persistable).assertions).toEqual([]);
   expect(open(pending.persistable).next.id).toBe("pending");
   expect(await createIn(() => Result.fail("DOWN"))(args)).toEqual(Result.fail({ step: "available", error: "DOWN" }));
 });
 
-test("load で同じ id の異なる版を読んだら、更新・削除のどちらでも一方の版だけでは通らない", async () => {
+test("load で同じ id の異なる版を読んだら、更新・削除のどちらも両方の版を保持する", async () => {
   const find = port("find").of<() => { id: string; version: number; roomId: string }>();
   const set = modelRules(booking)
     .load({
@@ -107,21 +99,15 @@ test("load で同じ id の異なる版を読んだら、更新・削除のど�
     | { readonly port: typeof find; readonly value: { id: string; version: number; roomId: string } }
     | { readonly port: typeof findRoom; readonly value: Room };
   expectTypeOf<DomainAssertion<typeof domain>>().toEqualTypeOf<Expected>();
-  const latest = (a: DomainAssertion<typeof domain>) => {
-    const stored = assertedValue(a, find);
-    return stored !== undefined && stored.version !== version ? Result.fail("STALE") : Result.succeed();
-  };
   const updated = Result.unwrap(await domain.booking.update({ input: { ...key, roomId: "r1" }, actor: "op" }));
-  await openChecked(updated.persistable, (a) => {
-    expectTypeOf(a).toEqualTypeOf<Expected>();
-    return Result.succeed();
-  });
-  expect(await openChecked(updated.persistable, latest)).toEqual(Result.fail("STALE"));
+  const { assertions } = open(updated.persistable);
+  expectTypeOf(assertions).toEqualTypeOf<readonly Expected[]>();
+  expect(assertions.map((a) => assertedValue(a, find)?.version)).toEqual([1, 2]);
   const removed = Result.unwrap(await domain.booking.delete({ input: key, actor: "op" }));
-  expect(await openChecked(removed.deletable, latest)).toEqual(Result.fail("STALE"));
+  expect(open(removed.deletable).assertions.map((a) => a.value.version)).toEqual([3, 4]);
 });
 
-test("同名の別の port は個別に確認し、どちらかが失敗すれば decision を取り出せない", async () => {
+test("decision に含まれる同名の別の port を参照で区別できる", async () => {
   const { action } = domainDefinitionKit<{ actor: string }>();
   const enter = action({ name: "enter", input: v.object({}) });
   const room = port("find").of<() => Room>();
@@ -144,12 +130,10 @@ test("同名の別の port は個別に確認し、どちらかが失敗すれ�
   });
   expectTypeOf<DomainAssertion<typeof domain>>().toEqualTypeOf<{ readonly port: typeof room; readonly value: Room }>();
   const { decision } = Result.unwrap(await domain.enter.decide({ input: {}, actor: "op" }));
-  for (const missing of [room, member]) {
-    const opened = await openChecked(decision, async (a) =>
-      assertedValue(a, missing) !== undefined ? Result.fail("DELETED") : Result.succeed(),
-    );
-    expect(opened).toEqual(Result.fail("DELETED"));
-  }
+  const { value, assertions } = open(decision);
+  expect(value).toBe("a");
+  expect(assertions.map((a) => assertedValue(a, room))).toEqual([row, undefined]);
+  expect(assertions.map((a) => assertedValue(a, member))).toEqual([undefined, row]);
 });
 
 test("id がない参照も取得時の入れ子の値で確認し、通常の port は含めない", async () => {
@@ -177,13 +161,9 @@ test("id がない参照も取得時の入れ子の値で確認し、通常の p
   expectTypeOf<DomainAssertion<typeof domain>>().toEqualTypeOf<Expected>();
   const { persistable } = Result.unwrap(await domain.booking.create(args));
   config.policy.limit = 2;
-  const checked = await openChecked(persistable, (a) => {
-    expectTypeOf(a).toEqualTypeOf<Expected>();
-    expect(a.port).toBe(settings);
-    expect(a.value.policy.limit).toBe(8);
-    return Result.fail("CHANGED");
-  });
-  expect(checked).toEqual(Result.fail("CHANGED"));
+  const { assertions } = open(persistable);
+  expectTypeOf(assertions).toEqualTypeOf<readonly Expected[]>();
+  expect(assertions).toEqual([{ port: settings, value: { policy: { limit: 8 } } }]);
 });
 
 test("同じキャッシュを共有する別の port を挟んでも各 port の確認は一度だけ", async () => {
@@ -207,13 +187,7 @@ test("同じキャッシュを共有する別の port を挟んでも各 port �
     providers: [provide.value(clock, 0), provide.value(raw, { limit: 1 })],
   });
   const { persistable } = Result.unwrap(await domain.booking.create(args));
-  const seen: (typeof raw)[] = [];
-  Result.unwrap(
-    await openChecked(persistable, ({ port }) => {
-      seen.push(port);
-      return Result.succeed();
-    }),
-  );
+  const seen = open(persistable).assertions.map((a) => a.port);
   expect(seen).toHaveLength(2);
   expect(seen).toContain(a);
   expect(seen).toContain(b);
