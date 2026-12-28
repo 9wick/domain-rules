@@ -1,4 +1,5 @@
 import type { StandardSchemaV1 } from "@standard-schema/spec";
+import type { ByValueKeys } from "../shared/by-value.ts";
 import { Panic } from "../shared/panic.ts";
 import { Track } from "./track.ts";
 
@@ -19,7 +20,8 @@ const entriesOf = <E>(schema: FieldsOf<E>): E => {
 // 線路に載るモデルの値は key と value を合わせたもの
 export type ValueOf<KO, VO> = KO & VO;
 
-// key はモデルを特定する項目、value はモデルが持つ項目。schema の型を入力・出力の型に分けて持つ
+// key はモデルを特定する項目、value はモデルが持つ項目。schema の型を入力・出力の型に分けて持つ。
+// IF は作成のあとに変えられない value の項目。update の入力型から外すので、型引数で運ぶ
 export type Model<
   N extends string = string,
   KI = unknown,
@@ -28,6 +30,7 @@ export type Model<
   VO = unknown,
   P = unknown,
   Act = unknown,
+  IF extends string = string,
 > = {
   readonly kind: "model";
   readonly name: N;
@@ -35,8 +38,10 @@ export type Model<
     readonly key: StandardSchemaV1<KI, KO>;
     readonly value: StandardSchemaV1<VI, VO>;
     readonly persisted: StandardSchemaV1<unknown, P>;
+    readonly immutableFields?: readonly IF[];
   };
   readonly entries: { readonly key: Entries<KO>; readonly value: Entries<VO> };
+  readonly immutableFields: readonly IF[];
   readonly onSave: Track<"save", N, SaveState<P | null, ValueOf<KO, VO>, Act>, keyof KO & string>;
   readonly onDelete: Track<"delete", N, DeleteState<P, KO, Act>>;
 };
@@ -93,7 +98,7 @@ type OptionalId<KI> = KI extends { readonly id: unknown }
 // actor の型を決めてから model を作る。actor の型は domain で1回だけ書く
 export const defineModel =
   <Act>() =>
-  <const N extends string, KI, KO, VI, VO, P>(def: {
+  <const N extends string, KI, KO, VI, VO, P, const IF extends ByValueKeys<VO> = never>(def: {
     readonly name: N;
     readonly schema: {
       readonly key: StandardSchemaV1<KI, KO> &
@@ -103,13 +108,16 @@ export const defineModel =
         NoInfer<FieldsOf<Entries<VO>>> &
         NoInfer<NoDefault<VI, VO> & Disjoint<KO, VO>>;
       readonly persisted: StandardSchemaV1<unknown, P>;
+      // key の項目は、もともと update で変える口がないので書かない。比べるのは Object.is なので、値で比べられる項目だけ
+      readonly immutableFields?: readonly IF[];
     };
-  }): Model<N, KI, KO, VI, VO, P, Act> =>
+  }): Model<N, KI, KO, VI, VO, P, Act, IF> =>
     Object.freeze({
       kind: "model",
       name: def.name,
       schema: def.schema,
       entries: { key: entriesOf<Entries<KO>>(def.schema.key), value: entriesOf<Entries<VO>>(def.schema.value) },
+      immutableFields: Object.freeze([...(def.schema.immutableFields ?? [])]),
       onSave: new Track<"save", N, SaveState<P | null, ValueOf<KO, VO>, Act>, keyof KO & string>("save", def.name),
       onDelete: new Track<"delete", N, DeleteState<P, KO, Act>>("delete", def.name),
     });

@@ -1,37 +1,6 @@
 import { expectTypeOf, test } from "vite-plus/test";
 import { Track } from "../definition/track.ts";
-import { defaultFields, immutable } from "./builtin-rules.ts";
-
-type S = { readonly pre: { readonly slug: string } | null; readonly next: { readonly slug: string } };
-
-test("immutable には next にある項目だけを渡せる", () => {
-  const track = new Track<"save", "item", S>("save", "item");
-  immutable(track, ["slug"]);
-  // @ts-expect-error 存在しない項目
-  immutable(track, ["slugg"]);
-});
-
-test("immutable には値で比べられる項目だけを渡せ、配列や object の項目は型エラー", () => {
-  type Tagged = { readonly slug: string; readonly memo?: string; readonly tags: readonly string[]; readonly at: Date };
-  const track = new Track<"save", "item", { readonly pre: Tagged | null; readonly next: Tagged }>("save", "item");
-  immutable(track, ["slug", "memo"]);
-  // @ts-expect-error 配列は別参照なら中身が同じでも変化と判定される
-  immutable(track, ["tags"]);
-  // @ts-expect-error Date も object なので値で比べられない
-  immutable(track, ["at"]);
-});
-
-test("immutable は保存の線路だけで使える", () => {
-  const onDelete = new Track<"delete", "item", S>("delete", "item");
-  // @ts-expect-error 削除の線路では項目は変わらない
-  immutable(onDelete, ["slug"]);
-});
-
-test("immutable の id は既定で immutable で、渡した id はリテラル型のまま失敗の step になる", () => {
-  const track = new Track<"save", "item", S>("save", "item");
-  expectTypeOf(immutable(track, ["slug"]).id).toEqualTypeOf<"immutable">();
-  expectTypeOf(immutable(track, ["slug"], { id: "slugIsFixed" }).id).toEqualTypeOf<"slugIsFixed">();
-});
+import { defaultFields } from "./builtin-rules.ts";
 
 type Draft = {
   readonly id?: string;

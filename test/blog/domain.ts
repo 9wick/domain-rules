@@ -4,14 +4,15 @@ import {
   actionRules,
   always,
   and,
+  assertUnchanged,
   cached,
   changed,
   defaultFields,
   domainDefinitionKit,
   emit,
-  immutable,
   modelRules,
   next,
+  NO_CONDITION,
   not,
   onCreate,
   port,
@@ -77,6 +78,7 @@ export const article = model({
       blogId: BlogIdExistedSchema,
       reviewerId: UserIdExistedSchema,
     }),
+    immutableFields: ["blogId", "authorId"],
   },
 });
 
@@ -184,8 +186,6 @@ export const onlyDraftIsDeletable = rule(article.onDelete, {
   check: () => Result.fail("NOT_DRAFT"),
 });
 
-export const articleImmutableFields = immutable(article.onSave, ["blogId", "authorId"]);
-
 export const reviewerExists = rule(article.onSave, {
   id: "reviewerExists",
   description: "レビュアーが存在する",
@@ -220,8 +220,8 @@ export const blogExists = rule(article.onSave, {
 export const blogAcceptsPosts = rule(article.onSave.assuming<Defaulted & { next: { blogId: BlogIdExisted } }>(), {
   id: "blogAcceptsPosts",
   description: "投稿を受け付けているブログ",
-  requires: { findBlog },
-  when: changed("status", { next: "PUBLISHED" }),
+  requires: { findBlog: assertUnchanged(findBlog) },
+  when: changed("status", { pre: NO_CONDITION, next: "PUBLISHED" }),
   check: async ({ next }, { findBlog }) => {
     const blog = await findBlog(next.blogId);
     if (Result.isFailure(blog)) return blog;
@@ -298,7 +298,6 @@ export const articleRules = modelRules(article)
     ruleset(memberCanSave)
       .add(articleDefaults)
       .add(statusChangesAreAllowed)
-      .add(articleImmutableFields)
       .add(blogExists)
       .add(reviewerExists)
       .add(authorIsNotReviewer)

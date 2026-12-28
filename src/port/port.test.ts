@@ -2,7 +2,7 @@ import { Result } from "@praha/byethrow";
 import { expect, test } from "vite-plus/test";
 import { Panic } from "../shared/panic.ts";
 import { invocationOf } from "./invocation.ts";
-import { cached, port } from "./port.ts";
+import { assertUnchanged, cached, port } from "./port.ts";
 import { Context, type Provider } from "./provider.ts";
 
 const invocationWith = (...providers: Provider[]) => invocationOf(new Context(providers), 0);
@@ -113,4 +113,13 @@ test("port は状態を持たず、凍結した宣言になる", () => {
   const p = port("p").of<() => number>();
   expect(Object.isFrozen(p)).toBe(true);
   expect(Object.isFrozen(cached(p))).toBe(true);
+});
+
+test("通常の参照と assertUnchanged が同じキャッシュを使うとき、ルールと保存条件は同じ値を参照する", async () => {
+  const read = cached(port("read").of<() => { readonly limit: number }>());
+  const inv = invocationWith(read.provider(() => Result.succeed({ limit: 8 })));
+  const first = Result.unwrap(await read.resolveIn(inv)());
+  const checked = Result.unwrap(await assertUnchanged(read).resolveIn(inv)());
+  expect(checked).toBe(first);
+  expect(inv.assertions[0]?.value).toBe(first);
 });

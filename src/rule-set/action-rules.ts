@@ -28,16 +28,16 @@ export class ActionRules<N extends string = string, PN extends string = string, 
 const actorOf = <X extends { readonly actor: unknown }>(x: X): X["actor"] => x.actor;
 
 // output は線路の最後の step で、最後の状態から返す値を組み立てる
-export function actionRules<N extends string, In, Out, Act, D, E, PN extends string, T, Ev = never>(
+export function actionRules<N extends string, In, Out, Act, D, E, PN extends string, T, Ev = never, As = never>(
   a: Action<N, In, Out, Act>,
   def: {
-    readonly rules: RunnableRuleset<DecideState<Out, Act>, D, E, PN, Ev>;
+    readonly rules: RunnableRuleset<DecideState<Out, Act>, D, E, PN, Ev, As>;
     readonly output: (s: DecideState<Out, Act> & D) => T;
   },
 ): ActionRules<
   N,
   PN,
-  { readonly decide: DecideMethod<N, In, Out, Act, T, (DecideState<Out, Act> & D)["actor"], E, Ev> }
+  { readonly decide: DecideMethod<N, In, Out, Act, T, (DecideState<Out, Act> & D)["actor"], E, Ev, As> }
 > {
   const { rules, output } = def;
   const decided: DecideRun<Out, Act, T, (DecideState<Out, Act> & D)["actor"], E, Ev> = {
@@ -49,6 +49,6 @@ export function actionRules<N extends string, In, Out, Act, D, E, PN extends str
     },
   };
   return new ActionRules(a.name, { rules: rules.plan }, rules.ports, (ctx: BindCtx) =>
-    actionMethods<N, In, Out, Act, T, (DecideState<Out, Act> & D)["actor"], E, Ev>(ctx, a.input, decided),
+    actionMethods<N, In, Out, Act, T, (DecideState<Out, Act> & D)["actor"], E, Ev, As>(ctx, a.input, decided),
   );
 }

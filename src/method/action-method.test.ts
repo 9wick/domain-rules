@@ -31,7 +31,7 @@ test("入力の全体を action の schema で検証する", async () => {
 
 test("検証した入力・actor・時刻を線路に渡し、線路が返した値と actor に封をする", async () => {
   const r = await decide({ input: { fileId: "f1" }, actor: member });
-  expect(open(Result.unwrap(r).decision)).toEqual({ value: "/files/f1", actor: member });
+  expect(open(Result.unwrap(r).decision)).toEqual({ assertions: [], value: "/files/f1", actor: member });
   expect(seen.at(-1)).toEqual({ input: { fileId: "f1" }, actor: member, now: 7 });
 });
 

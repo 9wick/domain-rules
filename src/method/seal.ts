@@ -1,22 +1,28 @@
 import type { Action, ActionActor } from "../definition/action.ts";
 import type { Model, ModelActor, Persisted } from "../definition/model.ts";
+import type { Assertion } from "../port/port.ts";
 import { Panic } from "../shared/panic.ts";
 
 declare const sealedAs: unique symbol;
 
 // 線路を通ったことの証明。中身は private field に持ち、メソッドが作った値だけが open できる
-class Sealed<Kind extends string, Target extends string, Op extends string, C> {
-  declare readonly [sealedAs]: { readonly kind: Kind; readonly target: Target; readonly op: Op };
-  readonly #contents: C;
+class Sealed<Kind extends string, Target extends string, Op extends string, C, As = Assertion> {
+  declare readonly [sealedAs]: {
+    readonly kind: Kind;
+    readonly target: Target;
+    readonly op: Op;
+    readonly assertions: As;
+  };
+  readonly #contents: C & { readonly assertions: readonly Assertion[] };
 
-  constructor(contents: C) {
-    this.#contents = Object.freeze(contents);
+  constructor(contents: C, assertions: readonly Assertion[]) {
+    this.#contents = Object.freeze({ ...contents, assertions: Object.freeze([...assertions]) });
     Object.setPrototypeOf(this, null);
     Object.freeze(this);
   }
 
-  static contents<C>(s: Sealed<string, string, string, C>): C {
-    // 型の上では封をした値しか渡せないが、スプレッドで作り直した値は実行時にも拒む
+  static contents<C, As>(s: Sealed<string, string, string, C, As>): C & { readonly assertions: readonly As[] };
+  static contents<C>(s: Sealed<string, string, string, C, unknown>) {
     if (!(#contents in s)) throw new Panic("open: not a sealed value created by a method");
     return s.#contents;
   }
@@ -27,6 +33,7 @@ export type Persistable<
   Op extends "create" | "update" = "create" | "update",
   Pre = Persisted<M>,
   A = ModelActor<M>,
+  As = Assertion,
 > = Sealed<
   "persistable",
   M["name"],
@@ -35,24 +42,31 @@ export type Persistable<
   | ("create" extends Op ? { readonly pre: null; readonly next: Readonly<Persisted<M>>; readonly actor: A } : never)
   | ("update" extends Op
       ? { readonly pre: Readonly<Pre>; readonly next: Readonly<Persisted<M>>; readonly actor: A }
-      : never)
+      : never),
+  As
 >;
 
-export type Deletable<M extends Model, Pre = Persisted<M>, A = ModelActor<M>> = Sealed<
+export type Deletable<M extends Model, Pre = Persisted<M>, A = ModelActor<M>, As = Assertion> = Sealed<
   "deletable",
   M["name"],
   "delete",
-  { readonly pre: Readonly<Pre>; readonly actor: A }
+  { readonly pre: Readonly<Pre>; readonly actor: A },
+  As
 >;
 
-export type Decision<Ac extends Action, T = void, A = ActionActor<Ac>> = Sealed<
+export type Decision<Ac extends Action, T = void, A = ActionActor<Ac>, As = Assertion> = Sealed<
   "decision",
   Ac["name"],
   "decide",
-  { readonly value: T; readonly actor: A }
+  { readonly value: T; readonly actor: A },
+  As
 >;
 
-export const seal = <Kind extends string, Target extends string, Op extends string, C>(contents: C) =>
-  new Sealed<Kind, Target, Op, C>(contents);
+export const seal = <Kind extends string, Target extends string, Op extends string, C>(
+  contents: C,
+  assertions: readonly Assertion[] = [],
+) => new Sealed<Kind, Target, Op, C, never>(contents, assertions);
 
-export const open = <C>(s: Sealed<string, string, string, C>): C => Sealed.contents(s);
+export const open = <C, As>(s: Sealed<string, string, string, C, As>) => Sealed.contents(s);
+
+export type SealedAssertions<S> = S extends { readonly [sealedAs]: { readonly assertions: infer As } } ? As : never;

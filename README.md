@@ -109,7 +109,7 @@ const blogAcceptsPosts = rule(article.onSave, {
   id: "blogAcceptsPosts",
   description: "投稿を受け付けているブログだけ公開できる",
   requires: { findBlog },
-  when: changed("status", { next: "PUBLISHED" }),
+  when: changed("status", { pre: NO_CONDITION, next: "PUBLISHED" }),
 
   check: async ({ next }, { findBlog }) => {
     const blog = await findBlog(next.blogId);
@@ -160,6 +160,16 @@ const articleRules = modelRules(article)
 
 操作を追加するたびに既存のビジネスルールを組み立て直す必要はありません。
 
+それでも、メソッドが返しうる失敗の型は呼び出しごとに絞られます。更新では変えない項目を `NO_UPDATE` と書くので、その項目の変化を条件にしたルール（`immutable` など）の失敗は、公開の呼び出しの型に現れません。
+
+```ts
+const r = await domain.article.update({
+  input: { ...articleUnchanged, id, status: "PUBLISHED" }, // articleUnchanged はすべての項目を NO_UPDATE にした値
+  actor,
+});
+// r.error.step に "immutable" は入らない
+```
+
 ### Derive values in the domain
 
 ビジネスルールは、値の制約だけではありません。値を決定することもドメインの責務です。
@@ -181,16 +191,15 @@ ruleset(calculatePricing).add(requestedTotalMustMatch);
 ```ts
 const articleRepo = {
   save: async (value: Persistable<typeof article>) => {
-    const { pre, next, actor } = open(value);
-
-    await db.article.save(next);
+    const { pre, next, assertions } = open(value);
+    return db.article.save({ pre, next, assertions });
   },
 };
 ```
 
 Repositoryが `Persistable` のみを受け取る設計にすることで、未検証の値を誤って保存することを型で防ぎます。
 
-検証することを開発者の注意力に委ねるのではなく、アーキテクチャによって保証します。
+参照したブログの状態が保存時にも有効であることを要求するには、ルールの `requires` に `{ findBlog: assertUnchanged(findBlog) }` と書きます。リポジトリは `open()` で取り出した `assertions` を書き込み条件に組み込みます。[関連レコードの値を確認する](docs/guide.md#関連レコードの値を確認する)に実装例があります。
 
 ## Architecture
 

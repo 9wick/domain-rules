@@ -74,6 +74,15 @@ export default defineConfig({
       "vitest/expect-expect": ["error", { assertFunctionNames: ["expect", "expectTypeOf"] }],
     },
     overrides: [
+      {
+        // メソッドの失敗の型を、呼び出し方から当たりうる rule の失敗に絞る。型だけでは確かめられない関係なので、
+        // 成り立つ理由をファイルに書き、型アサーションをこの1つの関数に閉じ込める。いずれ as-free に切り出す
+        files: ["src/method/reachable.ts"],
+        rules: {
+          "typescript/consistent-type-assertions": "off",
+          "typescript/no-unsafe-type-assertion": "off",
+        },
+      },
       // ── テストの方針:テストでだけ許すもの ──
       {
         files: ["test/**/*.ts", "src/**/*.test.ts", "src/**/*.test-d.ts"],

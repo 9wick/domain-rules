@@ -5,7 +5,7 @@ import { open, seal } from "./seal.ts";
 test("open は封をしたときの中身を返し、中身は凍結されている", () => {
   const contents = { value: 1 };
   const opened = open(seal<"decision", "download", "decide", { value: number }>(contents));
-  expect(opened).toEqual({ value: 1 });
+  expect(opened).toEqual({ assertions: [], value: 1 });
   expect(Object.isFrozen(opened)).toBe(true);
 });
 

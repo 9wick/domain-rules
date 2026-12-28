@@ -5,11 +5,17 @@ import type { Invocation } from "./invocation.ts";
 import type { Context, Provider } from "./provider.ts";
 import { Brand, Slot } from "./slot.ts";
 
+export type Assertion = { readonly port: AnyPort; readonly value: object };
+
 declare const portTypes: unique symbol;
 
 type ImplOf<A extends readonly unknown[], T, E> = (...args: A) => Result.Result<T, E> | Result.ResultAsync<T, E>;
 // 引数を1つずつ Map で引く木。文字列に直さず値そのもので比べるので、undefined と null、Map の中身の違いを取り違えず、BigInt も扱える
-type Memo<T, E> = { readonly children: Map<unknown, Memo<T, E>>; result: Promise<Result.Result<T, E>> | undefined };
+type Memo<T, E> = {
+  observed?: Set<AnyPort>;
+  readonly children: Map<unknown, Memo<T, E>>;
+  result: Promise<Result.Result<T, E>> | undefined;
+};
 
 const emptyMemo = <T, E>(): Memo<T, E> => ({ children: new Map(), result: undefined });
 
@@ -33,14 +39,22 @@ type Declared<N extends string, A extends readonly unknown[], T, E> = {
 
 // port は宣言で、実装は provider であとから渡す。port 自身は状態を持たず、実装は bind の Context、memo は1回の呼び出しが持つ。
 // 型引数は不変にする。広い型の port として扱えると、宣言と違う型の実装を登録できてしまうため
-export class Port<N extends string, in out A extends readonly unknown[], in out T, in out E> {
-  declare readonly [portTypes]: { readonly args: A; readonly value: T; readonly error: E };
+export class Port<
+  N extends string,
+  in out A extends readonly unknown[],
+  in out T,
+  in out E,
+  Checked extends boolean = false,
+> {
+  declare readonly [portTypes]: { readonly args: A; readonly value: T; readonly error: E; readonly checked: Checked };
   readonly kind = "port";
   readonly name: N;
   readonly cached: boolean;
   readonly #declared: Declared<N, A, T, E>;
+  readonly #source: Port<N, A, T, E> | undefined;
 
-  constructor(name: N, cached: boolean, declared: Declared<N, A, T, E>) {
+  constructor(name: N, cached: boolean, declared: Declared<N, A, T, E>, source?: Port<N, A, T, E>) {
+    this.#source = source;
     this.name = name;
     this.cached = cached;
     this.#declared = declared;
@@ -55,19 +69,31 @@ export class Port<N extends string, in out A extends readonly unknown[], in out 
 
   readonly providedIn = (context: Context): boolean => this.#declared.slot.providedIn(context);
 
-  readonly withCache = (): Port<N, A, T, E> => new Port(this.name, true, this.#declared);
+  readonly withCache = (): Port<N, A, T, E, Checked> => new Port(this.name, true, this.#declared, this.#source);
+
+  static assertUnchanged<N extends string, A extends readonly unknown[], T extends object | null, E>(
+    this: void,
+    p: Port<N, A, T, E> &
+      (Extract<T, readonly unknown[] | ((...args: never[]) => unknown)> extends never ? unknown : never),
+  ): Port<N, A, T, E, true> {
+    return new Port(p.name, p.cached, p.#declared, p);
+  }
 
   readonly callIn = async (invocation: Invocation, args: A): Promise<Result.Result<T, E>> => {
     const impl = this.#declared.slot.implIn(invocation.context);
-    // bind が provider の不足を確かめてから呼ぶので、ここに来るのは壊れたときだけ
     if (impl === undefined) throw new Panic(`no provider for port "${this.name}"`);
-    if (!this.cached) return impl(...args);
-    // 同じ引数の呼び出しを1回の呼び出しの中で使い回す
-    const node = memoAt(this.#memoIn(invocation), args);
-    if (node.result !== undefined) return node.result;
-    const pending = Promise.resolve(impl(...args));
-    node.result = pending;
-    return pending;
+    const node = this.cached ? memoAt(this.#memoIn(invocation), args) : undefined;
+    const result = node === undefined ? await impl(...args) : await (node.result ??= Promise.resolve(impl(...args)));
+    // 通常の参照が先にキャッシュを埋めた場合も、確認が必要になった時点で記録する
+    const port = this.#source;
+    if (port !== undefined && result.type === "Success" && node?.observed?.has(port) !== true) {
+      const value = result.value;
+      if (typeof value === "object" && value !== null) {
+        invocation.assertions.push(Object.freeze({ port, value }));
+        if (node !== undefined) (node.observed ??= new Set()).add(port);
+      }
+    }
+    return result;
   };
 
   #memoIn(invocation: Invocation): Memo<T, E> {
@@ -124,6 +150,20 @@ export const port = <const N extends string>(name: N) => ({
     new Port<N, Parameters<F>, ReturnType<F>, E>(name, false, { slot: new Slot(name), memo: new Brand() }),
 });
 
-export const cached = <N extends string, A extends readonly CacheableArg[], T, E>(
-  p: Port<N, A, T, E>,
-): Port<N, A, T, E> => p.withCache();
+export const cached = <N extends string, A extends readonly CacheableArg[], T, E, Checked extends boolean = false>(
+  p: Port<N, A, T, E, Checked>,
+): Port<N, A, T, E, Checked> => p.withCache();
+
+export const assertUnchanged = Port.assertUnchanged;
+
+type AssertionOf<P> =
+  P extends Port<infer N, infer A, infer T, infer E, true>
+    ? { readonly port: Port<N, A, T, E>; readonly value: NonNullable<T> }
+    : never;
+export type AssertionsOf<P> = AssertionOf<P[keyof P]>;
+
+// port は同名でも別の宣言になりうる。参照が一致する場合だけ、その port が返した型で取り出せる
+export function assertedValue<P extends AnyPort>(assertion: Assertion, port: P): NonNullable<PortValue<P>> | undefined;
+export function assertedValue(assertion: Assertion, port: AnyPort): unknown {
+  return assertion.port === port ? assertion.value : undefined;
+}

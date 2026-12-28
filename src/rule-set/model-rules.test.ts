@@ -12,6 +12,7 @@ import { port } from "../port/port.ts";
 import { modelRules } from "./model-rules.ts";
 import { Context } from "../port/provider.ts";
 import { invocationOf } from "../port/invocation.ts";
+import { NO_UPDATE } from "../shared/undefined-meanings.ts";
 
 type Operator = { readonly name: string };
 const operator: Operator = { name: "op" };
@@ -76,7 +77,12 @@ test("ports は load と、save・delete の線路が使う port を持つ", () 
 test("メソッドは load で読んだ既存の値から、save の線路を通す", async () => {
   const { update } = loaded().save(save).resolveIn(ctxWith(stored));
   const r = await update({ input: { id: "i1", n: 2 }, actor: operator });
-  expect(open(Result.unwrap(r).persistable)).toEqual({ pre: stored, next: { id: "i1", n: 2 }, actor: operator });
+  expect(open(Result.unwrap(r).persistable)).toEqual({
+    assertions: [],
+    pre: stored,
+    next: { id: "i1", n: 2 },
+    actor: operator,
+  });
 });
 
 test("delete の線路は呼び出し時の入力を受け取り、given で指定した項目だけを確かめられる", async () => {
@@ -145,8 +151,10 @@ test("fetch も rule の check と同じく、safeTry で port の失敗を止�
     })
     .save(save)
     .resolveIn({ invocation: () => invocationOf(context, 0) });
-  expect(open(Result.unwrap(await update({ input: { id: "i1" }, actor: operator })).persistable).pre).toEqual(stored);
-  expect(Result.unwrapError(await update({ input: { id: "i2" }, actor: operator }))).toEqual({
+  expect(
+    open(Result.unwrap(await update({ input: { id: "i1", n: NO_UPDATE }, actor: operator })).persistable).pre,
+  ).toEqual(stored);
+  expect(Result.unwrapError(await update({ input: { id: "i2", n: NO_UPDATE }, actor: operator }))).toEqual({
     step: "load",
     error: "NO_OWNER",
   });
@@ -186,6 +194,6 @@ test("文字列を Date に変換し、Date もそのまま受け付ける schem
     .resolveIn({ invocation: () => invocationOf(context, 0) });
   const moved = await update({ input: { id: "a1", date: "2026-02-01T00:00:00Z" }, actor: operator });
   expect(open(Result.unwrap(moved).persistable).next.date).toEqual(new Date("2026-02-01T00:00:00Z"));
-  const kept = await update({ input: { id: "a1" }, actor: operator });
+  const kept = await update({ input: { id: "a1", date: NO_UPDATE }, actor: operator });
   expect(open(Result.unwrap(kept).persistable).next.date).toBe(stored.date);
 });
