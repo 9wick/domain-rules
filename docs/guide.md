@@ -559,7 +559,7 @@ export const articleRules = modelRules(article)
 
 発行されたイベントは、メソッドの成功の値の `events` に、パイプライン上の順に並びます。後段のルールで失敗したときは、それより前の `emit` が発行したイベントも返りません。
 
-以下の `db.transactionResult` はアプリ側で用意する関数です。コールバックが `Success` を返した場合だけコミットし、`Failure` の場合はロールバックしてその失敗を返します。例外でもロールバックします。正常終了でコミットする DB API では、アダプター内で `Failure` をロールバック用の例外に変換し、トランザクションの外で元の `Failure` に戻します。
+以下の `db.transactionResult` はアプリ側で用意する関数です。コールバックが `Success` を返した場合だけコミットし、`Failure` の場合はロールバックしてその失敗を返します。コールバックが例外を投げた場合もロールバックします。コミット中の通信断などで結果が不明な場合は、ロールバック済みの `Failure` と区別します。正常終了でコミットする DB API では、アダプター内で `Failure` をロールバック用の例外に変換し、トランザクションの外で元の `Failure` に戻します。
 
 ```ts
 const publishArticle = async (id: ArticleId, actor: AppActor) => {
@@ -1159,18 +1159,24 @@ GraphQL のように成功と失敗を union 型で返せる層では、`@praha/
 ```ts
 export const archiveOldArticles = async () => {
   const ids = await findArticlesToArchive(Date.now() - 365 * 24 * 60 * 60 * 1000);
+  const failures = [];
   for (const id of ids) {
     const r = await domain.article.update({
       input: { ...articleUnchanged, id, status: "ARCHIVED" },
       actor: systemActor,
     });
-    if (Result.isFailure(r)) return Result.fail({ id, failure: r.error });
+    if (Result.isFailure(r)) {
+      failures.push({ id, step: "update", failure: r.error });
+      continue;
+    }
     const saved = await db.transactionResult((tx) => articleRepository.save(tx, r.value.persistable));
-    if (Result.isFailure(saved)) return Result.fail({ id, failure: saved.error });
+    if (Result.isFailure(saved)) failures.push({ id, step: "save", failure: saved.error });
   }
-  return Result.succeed();
+  return failures.length === 0 ? Result.succeed() : Result.fail(failures);
 };
 ```
+
+記事ごとにトランザクションを分けているため、成功した記事は確定済みです。ルールや保存が `Failure` を返しても後続の記事を処理し、最後に失敗した ID、処理段階、理由をまとめて返します。再処理はこの一覧から対象を選びます。DB 接続断などの例外でジョブ自体が中断した場合は、次回の実行で対象を取り直します。
 
 「公開されたら別の処理を始める」のように処理をつなぐときは、`emit` が返したイベントを配送したあと、受け取ったハンドラが次のメソッドを呼びます。
 
@@ -1210,9 +1216,17 @@ const r = await domain.article.update({ input: { ...articleUnchanged, id, coverI
 if (Result.isFailure(r)) return r;
 const uploaded = await storage.put(key, image); // 検証を通ってから外部へ置く
 if (Result.isFailure(uploaded)) return uploaded;
-const saved = await db.transactionResult((tx) => articleRepository.save(tx, r.value.persistable));
-if (Result.isFailure(saved)) await storage.delete(key); // 保存できなかったら置いた画像を消す
-return saved;
+return db.transactionResult((tx) => articleRepository.save(tx, r.value.persistable));
 ```
+
+画像のアップロードと DB のコミットは別々に完了します。保存が `Failure` を返した場合だけ画像を削除するコードでは、例外やプロセス停止で画像が残ります。一方、コミットの応答が届かなかっただけなら記事は画像を参照している可能性があります。
+
+この例では、画像のキーをアップロードごとに発行し、ほかの書き込みで再利用しません。ストレージの `covers/` を定期的に走査し、次の手順で回収します。これなら例外でアプリが停止しても回収対象を見つけられます。
+
+1. アップロード後の保存がまだ進行中のキーは保留します。保存の確定結果が不明な場合も、その書き込みが後からコミットされる可能性がなくなるまで待ちます。
+2. 最新の確定状態を読める DB で、キーを参照する記事がないことを確認します。参照がある場合や照合に失敗した場合は削除しません。
+3. 未参照の画像だけ削除します。削除に失敗したキーは次の走査で再試行します。
+
+保存処理の終了を判定できない構成では、経過時間だけで削除を決めず、アップロードの処理状態を永続化して追跡します。
 
 決済のように取り消せない送信は、この順にしません。先に「決済待ち」の状態を保存してから冪等キーを付けて送り、結果を次の `update` で保存します。送信の結果が分からないまま止まったときは、同じ冪等キーで送り直せます。
