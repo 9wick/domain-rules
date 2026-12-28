@@ -289,6 +289,18 @@ describe("イベント", () => {
     expect(edited.events).toEqual([]);
   });
 
+  test("承認と公開を同時に行うと、保存対象と投稿受付の条件を一緒に取り出せる", async () => {
+    const { domain } = setup({ existing: { ...draft, approvedAt: null } });
+    const r = await domain.article.update({
+      input: { ...unchanged, id: draft.id, status: "PUBLISHED", approvedAt: NOW, slug: "updated" },
+      actor: reviewer,
+    });
+    const { pre, next, assertions } = open(Result.unwrap(r).persistable);
+    expect(pre.approvedAt).toBeNull();
+    expect(next).toEqual({ ...draft, status: "PUBLISHED", slug: "updated" });
+    expect(assertions).toEqual([{ port: findBlog, value: openBlog }]);
+  });
+
   test("rule で失敗すれば、イベントも返さない", async () => {
     const { domain } = setup({ blog: { ...openBlog, acceptsPosts: false } });
     const r = await domain.article.update({

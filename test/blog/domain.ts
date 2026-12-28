@@ -4,6 +4,7 @@ import {
   actionRules,
   always,
   and,
+  assertUnchanged,
   cached,
   changed,
   defaultFields,
@@ -219,7 +220,7 @@ export const blogExists = rule(article.onSave, {
 export const blogAcceptsPosts = rule(article.onSave.assuming<Defaulted & { next: { blogId: BlogIdExisted } }>(), {
   id: "blogAcceptsPosts",
   description: "投稿を受け付けているブログ",
-  requires: { findBlog },
+  requires: { findBlog: assertUnchanged(findBlog) },
   when: changed("status", { pre: NO_CONDITION, next: "PUBLISHED" }),
   check: async ({ next }, { findBlog }) => {
     const blog = await findBlog(next.blogId);

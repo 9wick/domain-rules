@@ -149,6 +149,8 @@ export const requireExistingUser = port("requireExistingUser").of<
   "USER_NOT_FOUND" | InfraError
 >();
 
+type Blog = { readonly id: BlogIdExisted; readonly acceptsPosts: boolean };
+
 // cached を付けると、1 回の実行内で同じ引数の呼び出し結果をキャッシュする
 export const findBlog = cached(port("findBlog").of<(id: BlogId) => Blog | null, InfraError>());
 
@@ -171,7 +173,7 @@ export const newArticleId = port("newArticleId").of<() => ArticleIdNew, InfraErr
 `rule` はパイプラインの 1 ステップを定義します。`id` は失敗の型の `step` に入る判別用の識別子で、`description` は人が読むための説明です。説明の文言を直しても `id` を変えなければ、呼び出し側の分岐はそのまま動きます。`id` はログやエラーコードとして扱いやすい ASCII の名前にしておくことをおすすめします。外部ポートを使う場合は `requires` に指定し、`check` の第 2 引数から受け取ります(第 3 引数の [`safeTry`](#port-の結果を-yield-で取り出す-safetry) でも受け取れます)。
 
 ```ts
-import { rule, always, onCreate, changed, next, pre, and, not } from "domain-rules";
+import { rule, assertUnchanged, NO_CONDITION, always, onCreate, changed, next, pre, and, not } from "domain-rules";
 // actor は domainDefinitionKit が返したもの。述語はその actor の型を受け取る
 import { Result } from "@praha/byethrow";
 
@@ -362,7 +364,7 @@ export const blogExists = rule(article.onSave, {
 export const blogAcceptsPosts = rule(article.onSave.assuming<Defaulted & { next: { blogId: BlogIdExisted } }>(), {
   id: "blogAcceptsPosts",
   description: "投稿を受け付けているブログ",
-  requires: { findBlog },
+  requires: { findBlog: assertUnchanged(findBlog) },
   when: changed("status", { pre: NO_CONDITION, next: "PUBLISHED" }),
   check: async ({ next }, { findBlog }) => {
     const blog = await findBlog(next.blogId);
@@ -1009,21 +1011,17 @@ export const articleRepository = {
 
 ブログが投稿を受け付けていることを確認したあと、記事を保存するまでに受付が停止するかもしれません。ルールの `requires` で `assertUnchanged` を指定すると、実際に取得した値が保存時の確認対象になります。`check` と `provide` の書き方は変わりません。
 
-```ts
-import { assertUnchanged, assertedValue, cached, open, port, type DomainAssertion } from "domain-rules";
-
-type Blog = { readonly id: string; readonly acceptsPosts: boolean };
-const findBlog = cached(port("findBlog").of<(id: string) => Blog | null, InfraError>());
-const requires = { findBlog: assertUnchanged(findBlog) };
-```
+上の `blogAcceptsPosts` では `requires: { findBlog: assertUnchanged(findBlog) }` を指定しています。以下でもルールと同じ `findBlog` を使います。保存側で同名の port を再定義すると参照が一致しません。
 
 `DomainAssertion<typeof domain>` は、指定した port と取得時の値の組を表すユニオン型です。上の例だけなら `{ readonly port: typeof findBlog; readonly value: Blog }` になります。`domain` のほか、個別の rule、ruleset、modelRules、actionRules の戻り値からも型を取り出せます。
 
 リポジトリは `open(p)` で保存対象と全条件を一緒に取り出し、書き込み時に条件を満たすようにします。`open` は条件を検証しません。`assertedValue` は指定した port と参照が一致するときだけ取得時の値を返します。
 
-次はブログを 1 件参照して記事の公開状態だけを更新する例です。想定外の条件を無視して保存しないよう、条件の数と参照先を確認します。
+次は既存の記事を公開する例です。公開と同時に承認日時なども変えられるため、変更可能な全項目を `next` から書き込みます。想定外の条件を無視して保存しないよう、条件の数と参照先を確認します。
 
 ```ts
+import { assertedValue, open, type Persistable } from "domain-rules";
+
 const publish = async (tx: Tx, p: Persistable<typeof article, "update">) => {
   const { pre, next, assertions } = open(p);
   const [condition] = assertions;
@@ -1031,23 +1029,40 @@ const publish = async (tx: Tx, p: Persistable<typeof article, "update">) => {
   const blog = assertedValue(condition, findBlog);
   if (blog === undefined || blog.id !== next.blogId) return Result.fail("UNEXPECTED_BLOG");
 
-  const updated = await tx.article.publishIfUnchanged(pre.id, next.status, blog.id, blog.acceptsPosts);
+  const updated = await tx.article.publishIfUnchanged(
+    pre.id,
+    blog.id,
+    blog.acceptsPosts,
+    pre.authorId,
+    pre.status,
+    pre.reviewerId,
+    pre.slug,
+    pre.publishAt,
+    pre.approvedAt,
+    next.status,
+    next.reviewerId,
+    next.slug,
+    next.publishAt,
+    next.approvedAt,
+  );
   if (Result.isFailure(updated)) return updated;
   return updated.value === 1 ? Result.succeed() : Result.fail("CONFLICT");
 };
 ```
 
-`publishIfUnchanged` は次の PostgreSQL 文で更新件数を返します。ブログが削除されたか、受付状態が変わっていれば記事を更新しません。別のトランザクションが更新完了までに受付状態を変更できないよう、同じ文の中でブログ行に [共有ロック](https://www.postgresql.org/docs/current/explicit-locking.html#LOCKING-ROWS) を取ります。更新とイベント記録は同じトランザクションで行い、失敗時はロールバックします。
+`publishIfUnchanged` は次の PostgreSQL 文で更新件数を返します。ブログの受付状態と、検証の基準になった記事の全項目を照合します。削除や変更があれば更新件数は 0 件です。`approved_at` は NULL を許すので `IS NOT DISTINCT FROM` で比較します。別のトランザクションが更新完了までに受付状態を変更できないよう、同じ文の中でブログ行に [共有ロック](https://www.postgresql.org/docs/current/explicit-locking.html#LOCKING-ROWS) を取ります。更新とイベント記録は同じトランザクションで行い、失敗時はロールバックします。
 
 ```sql
 UPDATE articles AS a
-SET status = $2
+SET status = $10, reviewer_id = $11, slug = $12, publish_at = $13, approved_at = $14
 FROM (
   SELECT id FROM blogs
-  WHERE id = $3 AND accepts_posts = $4
+  WHERE id = $2 AND accepts_posts = $3
   FOR SHARE
 ) AS b
-WHERE a.id = $1 AND a.blog_id = b.id
+WHERE a.id = $1 AND a.blog_id = b.id AND a.author_id = $4
+  AND a.status = $5 AND a.reviewer_id = $6 AND a.slug = $7
+  AND a.publish_at = $8 AND a.approved_at IS NOT DISTINCT FROM $9
 ```
 
 - `id` や `version` は必須ではありません。この例では受付状態が一度変わって元に戻っても保存できます。途中の更新も検出する場合は、取得時の値に更新のたびに変わる `version` を含めて比較します。
