@@ -13,12 +13,10 @@ class Sealed<Kind extends string, Target extends string, Op extends string, C, A
     readonly op: Op;
     readonly assertions: As;
   };
-  readonly #contents: C;
-  readonly #assertions: readonly Assertion[];
+  readonly #contents: C & { readonly assertions: readonly Assertion[] };
 
   constructor(contents: C, assertions: readonly Assertion[]) {
-    this.#assertions = Object.freeze([...assertions]);
-    this.#contents = Object.freeze(contents);
+    this.#contents = Object.freeze({ ...contents, assertions: Object.freeze([...assertions]) });
     Object.setPrototypeOf(this, null);
     Object.freeze(this);
   }
@@ -26,9 +24,7 @@ class Sealed<Kind extends string, Target extends string, Op extends string, C, A
   static contents<C, As>(s: Sealed<string, string, string, C, As>): C & { readonly assertions: readonly As[] };
   static contents<C>(s: Sealed<string, string, string, C, unknown>) {
     if (!(#contents in s)) throw new Panic("open: not a sealed value created by a method");
-    // リポジトリが取得した値を加工しても、再度開いたときの保存条件は変えない
-    const assertions = s.#assertions.map(({ port, value }) => Object.freeze({ port, value: structuredClone(value) }));
-    return Object.freeze({ ...s.#contents, assertions: Object.freeze(assertions) });
+    return s.#contents;
   }
 }
 

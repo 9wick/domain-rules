@@ -1012,7 +1012,7 @@ export const articleRepository = {
 ```ts
 import { assertUnchanged, assertedValue, cached, open, port, type DomainAssertion } from "domain-rules";
 
-type Blog = { id: string; acceptsPosts: boolean };
+type Blog = { readonly id: string; readonly acceptsPosts: boolean };
 const findBlog = cached(port("findBlog").of<(id: string) => Blog | null, InfraError>());
 const requires = { findBlog: assertUnchanged(findBlog) };
 ```
@@ -1051,7 +1051,8 @@ WHERE a.id = $1 AND a.blog_id = b.id
 ```
 
 - `id` や `version` は必須ではありません。この例では受付状態が一度変わって元に戻っても保存できます。途中の更新も検出する場合は、取得時の値に更新のたびに変わる `version` を含めて比較します。
-- 戻り値には [`structuredClone`](https://developer.mozilla.org/en-US/docs/Web/API/Window/structuredClone) で複製できる単一のデータレコードを使います。関数や独自のクラスに依存する値は対象外です。複製してもメモリを共有する `SharedArrayBuffer` やそのビューを含む場合は、記録時に `Panic` になります。キャッシュで同じ結果を再利用した場合は 1 回、別々に取得した場合は取得ごとに確認します。
+- port の戻り値は読み取り専用として扱います。`cached`、ルール、`assertions` は同じオブジェクトを参照します。ライブラリはこの値を複製・凍結しません。provider は返した値を後から書き換えず、更新時には新しい値を返してください。ルールやリポジトリでの誤った代入は、上の `Blog` のように戻り値の型に `readonly` を付けて防げます。入れ子のプロパティも個別に指定します。
+- 同じ port でキャッシュを再利用した場合は 1 回、別々に取得した場合は取得ごとに記録します。
 - `assertions` は読み取り専用の配列です。条件がなければ空配列です。複数の保存対象をまとめて処理する場合も、すべての条件を反映してください。
 - `null` は記録しません。不在や検索結果の件数は保証できません。合計人数に上限があるなら、予約と同時に予約枠の人数と版を更新し、予約枠の更新自体にも楽観ロックをかけます。
 

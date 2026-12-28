@@ -29,7 +29,7 @@ const booking = model({
     persisted: v.object({ id: v.string(), roomId: v.string() }),
   },
 });
-type Room = { id: string; capacity: number };
+type Room = { readonly id: string; readonly capacity: number };
 const findRoom = cached(port("findRoom").of<(id: string) => Room | null, "DOWN">());
 const available = rule(booking.onSave, {
   id: "available",
@@ -52,19 +52,16 @@ const createIn = (read: (id: string) => Result.Result<Room | null, "DOWN">) =>
 const args = { input: { roomId: "r1" }, actor: "member" };
 
 test("保存対象とキャッシュした取得時の値を一緒に開ける", async () => {
-  const room = { id: "r1", capacity: 3 };
+  const room: Room = { id: "r1", capacity: 3 };
   const create = createIn(() => Result.succeed(room));
   const { persistable } = Result.unwrap(await create(args));
-  room.capacity++;
   const { pre, next, actor, assertions } = open(persistable);
   expectTypeOf(assertions).toEqualTypeOf<readonly DomainAssertion<typeof available>[]>();
   expect({ pre, next, actor }).toEqual({ pre: null, next: { id: "r1", roomId: "r1" }, actor: "member" });
   expect(assertions).toEqual([{ port: findRoom, value: { id: "r1", capacity: 3 } }]);
   expect(Object.isFrozen(assertions)).toBe(true);
-  for (const a of assertions) a.value.capacity++;
-  expect(open(persistable).assertions[0]?.value.capacity).toBe(3);
-  const fresh = Result.unwrap(await create(args));
-  expect(open(fresh.persistable).assertions[0]?.value.capacity).toBe(4);
+  expect(assertions[0]?.value).toBe(room);
+  expect(open(persistable).assertions[0]?.value).toBe(room);
 });
 
 test("null は確認対象に含めず、取得失敗はルールの失敗として返る", async () => {
@@ -160,10 +157,10 @@ test("id がない参照も取得時の入れ子の値で確認し、通常の p
   expectTypeOf<DomainAssertion<typeof rules>>().toEqualTypeOf<Expected>();
   expectTypeOf<DomainAssertion<typeof domain>>().toEqualTypeOf<Expected>();
   const { persistable } = Result.unwrap(await domain.booking.create(args));
-  config.policy.limit = 2;
   const { assertions } = open(persistable);
   expectTypeOf(assertions).toEqualTypeOf<readonly Expected[]>();
-  expect(assertions).toEqual([{ port: settings, value: { policy: { limit: 8 } } }]);
+  expect(assertions).toHaveLength(1);
+  expect(assertions[0]?.value).toBe(config);
 });
 
 test("同じキャッシュを共有する別の port を挟んでも各 port の確認は一度だけ", async () => {
